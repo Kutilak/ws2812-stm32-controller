@@ -32,7 +32,10 @@ jobs:
       - name: Smoke test (bundled data)
         shell: pwsh
         run: |
-          .\dist\WS2812-Controller.exe --export-ai-guide guide.txt
+          # A windowed (GUI) exe does not block the shell, so wait for it explicitly.
+          $p = Start-Process -FilePath ".\dist\WS2812-Controller.exe" -ArgumentList "--export-ai-guide","guide.txt" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "exe exited with code $($p.ExitCode)" }
+          if (-not (Test-Path guide.txt)) { throw 'the exe did not write guide.txt' }
           if (-not (Select-String -Path guide.txt -Pattern 'EXAMPLE: comet' -Quiet)) { throw 'bundled examples missing' }
           if (-not (Select-String -Path guide.txt -Pattern 'ADVANCED GUIDE' -Quiet)) { throw 'bundled advanced guide missing' }
       - name: Package
