@@ -24,7 +24,7 @@ není podepsaný: *Další informace → Přesto spustit*). Na jiných systémec
 | Tlačítko BRIGHT | PB13 → GND | cyklicky jas 8/32/64/128/255 |
 | Tlačítko SPEED | PB14 → GND | cyklicky rychlost aktuálního efektu |
 | Tlačítko COLOR | PB15 → GND | krátce: odstín +32, dlouze: **uložit do flash** (zelený záblesk) |
-| Tlačítko LAMP | PB11 → GND | lampička (teplá bílá): krátce: zhasnuto → 5 % → 20 % → 70 % → zhasnuto, dlouze: zhasnout (ze zhasnutého: 70 %) |
+| Tlačítko LAMP | PB11 → GND | lampička (1–10 kroků): krátce: zhasnuto → krok 1 → … → poslední krok → zhasnuto, dlouze: zhasnout (ze zhasnutého: poslední krok) |
 | USB | PA11/PA12 | pozor: některé Blue Pill mají špatný pull-up R10 (1,5 kΩ → 1,8 kΩ) |
 
 Pásek napájej z vlastního zdroje 5 V (cca 60 mA na LED při plné bílé).
@@ -156,6 +156,8 @@ Přes USB: `SLEEP [minuty]` (default 30, `SLEEP 0` zruší), `GET` ukazuje zbýv
 
 - **Ovládání** – výběr efektu, rychlost / odstín / sytost každého efektu, jas, počet LED, proudový limit, spánek,
   nouzový režim, editor palety (klik na barvu), uložení do paměti MCU, tovární nastavení. Nahoře živý náhled pásku.
+- **Lampička** – počet kroků (1–10); každý krok je barva (výběr barvy nebo posuvník teploty bílé) s vlastním jasem, nebo efekt
+  s jasem; tlačítka pro zobrazení kroku; předvolby teploty pro všechny barevné kroky.
 - **Skript** – editor se zvýrazněním syntaxe a číslováním řádků, příklady (kometa, déšť, meteory, polární záře,
   dýchání + vestavěné), nahrání do MCU (F5), chyba `ERR line N` se zvýrazní přímo v editoru.
 - **AI pomocník** – sestaví prompt (základní návod z MCU + pokročilý návod + ověřené příklady + údaje o pásku,
@@ -168,6 +170,10 @@ Přes USB: `SLEEP [minuty]` (default 30, `SLEEP 0` zruší), `GET` ukazuje zbýv
 Kompletní návod pro AI bez GUI je v `docs/ai_guide_full.txt` (vytvoří ho `python tools/ws2812_gui.py --export-ai-guide soubor`);
 pokročilá část je v `tools/ai_advanced_guide.txt`, ověřené příklady v `tools/examples/`.
 Automatický test GUI proti zařízení: `python tools/ws2812_gui.py --selftest COM4`.
+
+## Změny
+
+Viz [CHANGELOG.md](CHANGELOG.md) (anglicky).
 
 ## USB režim Adalight (OpenRGB, Hyperion…)
 

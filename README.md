@@ -16,10 +16,10 @@ Author: **Tomáš Stránský** – https://github.com/Kutilak/ws2812-stm32-contr
 - Settings are saved to flash (automatically 10 s after the last change)
 - **Scripting language** compiled in the MCU - effects such as comet, rain, meteors, aurora, fireworks
 - **AI helper:** a ready-made guide + prompt builder so any AI chat can write effects for you
-- **GUI** (Windows/Python): control, live preview, script editor, files & backup, Adalight test; English / Czech
+- **GUI** (Windows/Python): control, lamp editor, live preview, script editor, files & backup, Adalight test; English / Czech
 - **Adalight** USB mode (OpenRGB, Hyperion, ...)
-- **Lamp** button (warm white 5 / 20 / 70 %, 1 s fades), software **current limiter**, **sleep timer**,
-  **safe mode** (hold a button at start-up)
+- **Lamp** button: 1–10 steps, each a colour / white temperature with its own brightness or an effect, 1 s fades
+- Software **current limiter**, **sleep timer**, **safe mode** (hold a button at start-up)
 
 ## Download
 
@@ -37,7 +37,7 @@ file is not code-signed: *More info → Run anyway*). On other systems run it fr
 | BRIGHT button | PB13 → GND | short: brightness 8/32/64/128/255, long: sleep timer on/cancel |
 | SPEED button | PB14 → GND | cycles the speed of the current effect |
 | COLOR button | PB15 → GND | short: hue +32, long: **save to flash** (green flash) |
-| LAMP button | PB11 → GND | warm-white lamp: short: off → 5 % → 20 % → 70 % → off, long: off (from off: 70 %) |
+| LAMP button | PB11 → GND | lamp (1–10 steps): short: off → step 1 → … → last step → off, long: off (from off: last step) |
 | USB | PA11/PA12 | some Blue Pill boards have a wrong pull-up R10 (1.5 kΩ → 1.8 kΩ) |
 
 Power the strip from its own 5 V supply (about 60 mA per LED at full white) and connect the grounds.
@@ -121,6 +121,8 @@ The advanced guide for AIs is [tools/ai_advanced_guide.txt](tools/ai_advanced_gu
 
 - **Control** - effect, speed / hue / saturation per effect, brightness, LED count, current limit, sleep timer,
   safe mode, palette editor, save to the MCU memory, factory defaults, live strip preview.
+- **Lamp** - number of steps (1–10); every step is a colour (picker or white temperature slider) with its own brightness, or an
+  effect with its brightness; buttons to show a step; presets for the temperature of all colour steps.
 - **Script** - editor with syntax highlighting and line numbers, examples, upload (F5); `ERR line N` is highlighted in the editor.
 - **AI helper** - builds the prompt (basic guide from the MCU + advanced guide + tested examples + strip details,
   optionally the current script and the last error) and copies it; paste the AI reply back and the GUI extracts the code.
@@ -130,6 +132,10 @@ The advanced guide for AIs is [tools/ai_advanced_guide.txt](tools/ai_advanced_gu
 
 The language (English / Czech) is switched at the top right and remembered. Self-test against a device:
 `python tools/ws2812_gui.py --selftest COM4`. Export the full AI guide: `--export-ai-guide FILE`.
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md).
 
 ## Adalight (OpenRGB, Hyperion, ...)
 
