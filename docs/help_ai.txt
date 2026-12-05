@@ -24,7 +24,8 @@ the last. There is no main loop and no function: you write one frame step.
 - INIT is 1 only in the first frame after the effect starts (use it for setup), otherwise 0.
 - DT = milliseconds since the previous frame (about 16), T = milliseconds since start.
   Do physics with DT so speed does not depend on the frame rate.
-- SPEED (1..255, default 128 = normal), HUE (0..255), SAT (0..255) are knobs the user can
+- SPEED (1..255, default 128 = normal), HUE (0..255), SAT (0..255), GLOW (1..255, 128 = normal,
+  larger = longer trails; = FADE setting) are knobs the user can
   change live. Honour SPEED by scaling time: d = MIN(DT, 50) * SPEED / 128, then use d.
 - N = number of LEDs (small, often 10, max 128). Never hard-code the LED count; scale with N.
 
@@ -36,7 +37,7 @@ products below 2 000 000 000 (overflow wraps silently). Literal constants are li
 Names are case-sensitive:
   a..z            26 variables (lowercase single letter)
   M[expr]         memory array, indices 0..127 (out of range: reads 0, writes ignored)
-  N T DT INIT SPEED HUE SAT    read-only values (UPPERCASE)
+  N T DT INIT SPEED HUE SAT GLOW    read-only values (UPPERCASE)
 Operators, highest precedence first (C-like): unary - ! ~ ; * / % ; + - ; << >> ;
   < > <= >= ; == != ; & ; ^ ; | ; && ; ||   (comparisons and logic give 0 or 1; no short-circuit)
 Parentheses are allowed. Functions:

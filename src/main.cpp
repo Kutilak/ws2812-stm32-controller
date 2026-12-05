@@ -57,8 +57,7 @@ uint32_t sleep_timer_remaining_s() {
 
 // ---- Lamp (5th button) and fades ----
 // The strip output is a mix of the effect layer and the warm-white lamp layer. Every change of the
-// target (effect <-> lamp level <-> off) is a linear cross-fade of FADE_MS.
-#define FADE_MS 1000
+// target (effect <-> lamp level <-> off) is a linear cross-fade of g.lampFade * 100 ms.
 static bool    lampActive = false;
 static uint8_t lampLevel = 0;                              // 1..g.lampCount while active
 static bool lampIsFx(uint8_t level) { return level && g.lamp[level - 1].fx != LAMP_FX_NONE; }
@@ -106,10 +105,13 @@ static void updateFade(uint32_t now) {
   if (tE != toE || memcmp(tL, toL, 3) != 0) {              // new target: fade from the current state
     fromE = curE; memcpy(fromL, curL, 3); toE = tE; memcpy(toL, tL, 3); fadeT0 = now;
   }
+  const uint32_t fadeMs = (uint32_t)g.lampFade * 100;
   uint32_t t = now - fadeT0;
-  if (t > FADE_MS) t = FADE_MS;
-  curE = fromE + ((int32_t)toE - fromE) * (int32_t)t / FADE_MS;
-  for (uint8_t c = 0; c < 3; c++) curL[c] = fromL[c] + ((int32_t)toL[c] - fromL[c]) * (int32_t)t / FADE_MS;
+  if (t > fadeMs) t = fadeMs;
+  const int32_t div = fadeMs ? (int32_t)fadeMs : 1;
+  const int32_t tt = fadeMs ? (int32_t)t : 1;     // 0 = instant
+  curE = fromE + ((int32_t)toE - fromE) * tt / div;
+  for (uint8_t c = 0; c < 3; c++) curL[c] = fromL[c] + ((int32_t)toL[c] - fromL[c]) * tt / div;
 }
 
 // Autosave: after AUTOSAVE_MS without a settings change the state is saved to flash

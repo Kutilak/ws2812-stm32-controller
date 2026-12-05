@@ -26,9 +26,11 @@ static uint32_t lastRx = 0;
 
 static bool     adaEnabled = true;     // Adalight: frame reception enabled (see below)
 static uint32_t adaFrames = 0;         // number of received frames
+static uint32_t adaBad = 0;            // damaged frames (bad header, stalled frame)
 
 void usb_init() {
   HOST.begin();
+  HOST.setTimeout(100);     // a write never blocks longer than 100 ms when the host does not read (e.g. OpenRGB)
 }
 
 static bool parseInt(const char* s, long lo, long hi, long& out) {
@@ -49,7 +51,7 @@ static void printStatus() {
   else HOST.printf("CURRLIMIT=%u mA\n", g.curLimit * 100);
   HOST.printf("CURRENT=%u mA (estimate)%s\n", ws_estimated_mA(), ws_limiting() ? " LIMITING" : "");
   HOST.printf("SAFE=%u\n", g_safeMode ? 1 : 0);
-  HOST.printf("LAMP=%u\nLAMPCOUNT=%u\n", lamp_level(), g.lampCount);
+  HOST.printf("LAMP=%u\nLAMPCOUNT=%u\nLAMPFADE=%u\n", lamp_level(), g.lampCount, g.lampFade);
   for (uint8_t i = 0; i < g.lampCount; i++) {
     const LampStep& s = g.lamp[i];
     if (s.fx == LAMP_FX_NONE) HOST.printf("LAMPSTEP%u=COLOR,%02X%02X%02X,%u\n", i + 1, s.rgb[0], s.rgb[1], s.rgb[2], s.pct);
@@ -57,9 +59,9 @@ static void printStatus() {
   }
   uint32_t sl = sleep_timer_remaining_s();
   if (sl) HOST.printf("SLEEP=%um%02us\n", (unsigned)(sl / 60), (unsigned)(sl % 60)); else HOST.println("SLEEP=off");
-  HOST.printf("ADALIGHT=%s active=%u frames=%u\n", adaEnabled ? "on" : "off", usb_adalight_active() ? 1 : 0, (unsigned)adaFrames);
+  HOST.printf("ADALIGHT=%s active=%u frames=%u bad=%u\n", adaEnabled ? "on" : "off", usb_adalight_active() ? 1 : 0, (unsigned)adaFrames, (unsigned)adaBad);
   for (int i = 0; i < FX_COUNT; i++) {
-    HOST.printf("FX%d %-10s SPEED=%u HUE=%u SAT=%u\n", i, FX_NAMES[i], g.fx[i].speed, g.fx[i].hue, g.fx[i].sat);
+    HOST.printf("FX%d %-10s SPEED=%u HUE=%u SAT=%u FADE=%u\n", i, FX_NAMES[i], g.fx[i].speed, g.fx[i].hue, g.fx[i].sat, g.fx[i].fade);
   }
   for (int i = 0; i < 8; i++) HOST.printf("PAL%d=%02X%02X%02X\n", i, g.pal[i][0], g.pal[i][1], g.pal[i][2]);
 }
@@ -88,11 +90,13 @@ static void printHelp() {
     "COMMANDS\n"
     "  HELP | HELP AI | VERSION | GET        (HELP AI = effect-script guide for an AI)\n"
     "  MODE <0..8> | POWER <0|1> | BRIGHT <0..255> | LEDS <1..128>\n"
-    "  SPEED <1..255> [fx] | HUE <0..255> [fx] | SAT <0..255> [fx]    fx = effect (default: current)\n"
+    "  SPEED <1..255> [fx] | HUE <0..255> [fx] | SAT <0..255> [fx] | FADE <1..255> [fx]\n"
+    "                            fx = effect (default: current); FADE = afterglow of Glitter/Twinkle\n"
     "  PAL <0..7> <RRGGBB>       palette colour (effect 7)\n"
     "  CURRLIMIT <mA>            current limit, 0 = off (default 2000)\n"
     "  LAMP <0..10>              lamp: off / step 1..N, button PB11 (hold: off; from off the last step)\n"
     "  LAMP COUNT <1..10>        number of lamp steps (default 3)\n"
+    "  LAMP FADE <0..100>        fade time between lamp states, 0.1 s units (default 10 = 1 s)\n"
     "  LAMP STEP <n> COLOR <RRGGBB> [%] | TEMP <K> [%] | FX <0..8> [%] | PCT <%>\n"
     "                            define step n: colour / white temperature / effect + brightness [%]\n"
     "  SLEEP [min] | SAFE <0|1> | ADALIGHT <0|1> | REBOOT\n"
@@ -140,7 +144,8 @@ static void printHelpAI() {
     "- INIT is 1 only in the first frame after the effect starts (use it for setup), otherwise 0.\n"
     "- DT = milliseconds since the previous frame (about 16), T = milliseconds since start.\n"
     "  Do physics with DT so speed does not depend on the frame rate.\n"
-    "- SPEED (1..255, default 128 = normal), HUE (0..255), SAT (0..255) are knobs the user can\n"
+    "- SPEED (1..255, default 128 = normal), HUE (0..255), SAT (0..255), GLOW (1..255, 128 = normal,\n"
+    "  larger = longer trails; = FADE setting) are knobs the user can\n"
     "  change live. Honour SPEED by scaling time: d = MIN(DT, 50) * SPEED / 128, then use d.\n"
     "- N = number of LEDs (small, often 10, max 128). Never hard-code the LED count; scale with N.\n"
     "\n"
@@ -152,7 +157,7 @@ static void printHelpAI() {
     "Names are case-sensitive:\n"
     "  a..z            26 variables (lowercase single letter)\n"
     "  M[expr]         memory array, indices 0..127 (out of range: reads 0, writes ignored)\n"
-    "  N T DT INIT SPEED HUE SAT    read-only values (UPPERCASE)\n"
+    "  N T DT INIT SPEED HUE SAT GLOW    read-only values (UPPERCASE)\n"
     "Operators, highest precedence first (C-like): unary - ! ~ ; * / % ; + - ; << >> ;\n"
     "  < > <= >= ; == != ; & ; ^ ; | ; && ; ||   (comparisons and logic give 0 or 1; no short-circuit)\n"
     "Parentheses are allowed. Functions:\n"
@@ -203,6 +208,7 @@ static void printHelpAI() {
 
 // ===== Adalight: "Ada" + hi + lo + (hi ^ lo ^ 0x55) + RGB * (((hi << 8) | lo) + 1) =====
 #define ADA_TIMEOUT_MS 30000
+#define ADA_MAX_BYTES  (1024UL * 3)     // larger headers are rejected (corrupt stream)
 static uint8_t  adaMatch = 0;        // how many characters of "Ada" at the line start already match
 static uint8_t  adaState = 0;        // 0 = text, 1 = header, 2 = frame data
 static uint8_t  adaHdr[3];
@@ -221,12 +227,13 @@ static bool adaFeed(uint8_t ch, uint32_t now) {
     adaHdr[adaHdrPos++] = ch;
     if (adaHdrPos == 3) {
       adaState = 0;
-      if (adaHdr[2] == (uint8_t)(adaHdr[0] ^ adaHdr[1] ^ 0x55)) {
-        adaTotal = ((((uint32_t)adaHdr[0] << 8) | adaHdr[1]) + 1) * 3;
+      const uint32_t total = ((((uint32_t)adaHdr[0] << 8) | adaHdr[1]) + 1) * 3;
+      if (adaHdr[2] == (uint8_t)(adaHdr[0] ^ adaHdr[1] ^ 0x55) && total <= ADA_MAX_BYTES) {
+        adaTotal = total;
         adaGot = 0;
         adaState = 2;
         memset(adaStage, 0, sizeof adaStage);
-      }
+      } else adaBad++;
     }
     adaByteMs = now;
     return true;
@@ -337,7 +344,7 @@ static void handleProg(char** tok, int nt) {
 
 static void handle(char* cmd, void (*onSaved)()) {
   if (uploading) { handleUploadLine(cmd); return; }
-  if (lineOverflow) { HOST.println("ERR line too long (max 159 chars)"); return; }
+  if (lineOverflow) { if (!usb_adalight_active()) HOST.println("ERR line too long (max 159 chars)"); return; }
 
   char* tok[6] = {};
   int nt = 0;
@@ -383,12 +390,14 @@ static void handle(char* cmd, void (*onSaved)()) {
   else if (!strcmp(c, "ADALIGHT")) {
     if (!parseInt(tok[1], 0, 1, v)) { HOST.println("ERR adalight 0|1"); return; }
     adaEnabled = v;
-    if (!v) adaFrames = 0;
+    if (!v) adaFrames = adaBad = 0;
   }
   else if (!strcmp(c, "LAMP")) {
     if (tok[1] && !isdigit((unsigned char)tok[1][0])) {            // LAMP COUNT n | LAMP STEP n ...
       for (char* q = tok[1]; *q; q++) *q = toupper(*q);
-      if (!strcmp(tok[1], "COUNT") && parseInt(tok[2], 1, LAMP_STEPS_MAX, v)) {
+      if (!strcmp(tok[1], "FADE") && parseInt(tok[2], 0, 100, v)) {
+        g.lampFade = (uint8_t)v;
+      } else if (!strcmp(tok[1], "COUNT") && parseInt(tok[2], 1, LAMP_STEPS_MAX, v)) {
         g.lampCount = v;
         if (lamp_level() > g.lampCount) lamp_set(g.lampCount);
       } else if (!strcmp(tok[1], "STEP") && parseInt(tok[2], 1, LAMP_STEPS_MAX, v) && tok[3] && tok[4]) {
@@ -409,7 +418,7 @@ static void handle(char* cmd, void (*onSaved)()) {
         } else { HOST.println("ERR usage: LAMP STEP n COLOR RRGGBB [%] | TEMP K [%] | FX 0..8 [%] | PCT %"); return; }
         st.pct = pct;
         g.lamp[v - 1] = st;
-      } else { HOST.println("ERR usage: LAMP 0..10 | COUNT n | STEP n COLOR|TEMP|FX|PCT ..."); return; }
+      } else { HOST.println("ERR usage: LAMP 0..10 | COUNT n | FADE 0..100 | STEP n COLOR|TEMP|FX|PCT ..."); return; }
     } else {
       if (!parseInt(tok[1], 0, g.lampCount, v)) { HOST.println("ERR lamp 0..steps"); return; }
       lamp_set((uint8_t)v);
@@ -430,13 +439,13 @@ static void handle(char* cmd, void (*onSaved)()) {
     long units = (v + 50) / 100;
     g.curLimit = v == 0 ? 255 : (uint8_t)(units < 1 ? 1 : units);
   }
-  else if (!strcmp(c, "SPEED") || !strcmp(c, "HUE") || !strcmp(c, "SAT")) {
-    bool isSpeed = c[1] == 'P';
-    if (!parseInt(tok[1], isSpeed ? 1 : 0, 255, v)) { HOST.println("ERR value"); return; }
+  else if (!strcmp(c, "SPEED") || !strcmp(c, "HUE") || !strcmp(c, "SAT") || !strcmp(c, "FADE")) {
+    const bool isSpeed = c[1] == 'P', isFade = c[0] == 'F';
+    if (!parseInt(tok[1], (isSpeed || isFade) ? 1 : 0, 255, v)) { HOST.println("ERR value"); return; }
     e = g.mode;
     if (nt > 2 && !parseInt(tok[2], 0, FX_COUNT - 1, e)) { HOST.println("ERR effect 0..8"); return; }
     EffectCfg& f = g.fx[e];
-    if (isSpeed) f.speed = v; else if (c[0] == 'H') f.hue = v; else f.sat = v;
+    if (isSpeed) f.speed = v; else if (isFade) f.fade = v; else if (c[0] == 'H') f.hue = v; else f.sat = v;
   }
   else if (!strcmp(c, "PAL")) {
     if (!parseInt(tok[1], 0, 7, v) || !tok[2] || strlen(tok[2]) != 6) { HOST.println("ERR usage: PAL <0..7> <RRGGBB>"); return; }
@@ -451,7 +460,7 @@ static void handle(char* cmd, void (*onSaved)()) {
   }
   else if (!strcmp(c, "LOAD")) { settings_load(); fx_set_mode(g.mode); }
   else if (!strcmp(c, "RESET")) { settings_defaults(); fx_set_mode(g.mode); }
-  else { HOST.println("ERR unknown command (HELP)"); return; }
+  else { if (!usb_adalight_active()) HOST.println("ERR unknown command (HELP)"); return; }   // silent for stream garbage
 
   HOST.println("OK");
 }
@@ -464,14 +473,14 @@ void usb_poll(void (*onSaved)()) {
     restoreProgram();
   }
   uint32_t now = millis();
-  if (adaState && now - adaByteMs > 250) adaState = 0;      // stalled frame: search for "Ada" again
+  if (adaState && now - adaByteMs > 500) { adaState = 0; adaBad++; }   // stalled frame: search for "Ada" again
   while (HOST.available()) {
     char ch = HOST.read();
     if (adaState) { adaFeed((uint8_t)ch, now); continue; }
-    if (adaEnabled && !uploading) {                          // detect "Ada" at the start of a line
-      if (len == 0 && ch == 'A') adaMatch = 1;
-      else if (adaMatch == 1 && len == 1 && ch == 'd') adaMatch = 2;
-      else if (adaMatch == 2 && len == 2 && ch == 'a') {
+    if (adaEnabled && !uploading) {                          // detect "Ada" anywhere (the header checksum guards it),
+      if (ch == 'A') adaMatch = 1;                           // so a damaged stream always resynchronises
+      else if (adaMatch == 1 && ch == 'd') adaMatch = 2;
+      else if (adaMatch == 2 && ch == 'a') {
         adaMatch = 0; len = 0; overflow = false;
         adaState = 1; adaHdrPos = 0; adaByteMs = now;
         continue;

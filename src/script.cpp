@@ -112,8 +112,8 @@ static void primary() {
   char id[12];
   if (readIdent(id, sizeof id)) {
     if (isLowerVar(id)) { emit(X_LV, id[0] - 'a'); return; }
-    static const char* const CONSTS[] = { "N", "T", "DT", "INIT", "SPEED", "HUE", "SAT" };
-    for (uint8_t i = 0; i < 7; i++) if (!strcmp(id, CONSTS[i])) { emit(X_LC, i); return; }
+    static const char* const CONSTS[] = { "N", "T", "DT", "INIT", "SPEED", "HUE", "SAT", "GLOW" };
+    for (uint8_t i = 0; i < 8; i++) if (!strcmp(id, CONSTS[i])) { emit(X_LC, i); return; }
     if (!strcmp(id, "M")) { expect('['); expr(1); expect(']'); emit(X_LM); return; }
     struct Fn { const char* name; uint8_t op, argc; };
     static const Fn FN[] = { {"RAND", X_RAND, 1}, {"SIN", X_SIN, 1}, {"SQRT", X_SQRT, 1},
@@ -333,7 +333,7 @@ void script_frame(Rgb* px, uint16_t n, uint32_t dt) {
   if (compiling || !loaded) return;
   if (initFlag) memset(px, 0, n * sizeof(Rgb));
   const EffectCfg& cf = g.fx[FX_SCRIPT];
-  const int32_t consts[7] = { n, (int32_t)(millis() - tStart), (int32_t)dt, initFlag ? 1 : 0, cf.speed, cf.hue, cf.sat };
+  const int32_t consts[8] = { n, (int32_t)(millis() - tStart), (int32_t)dt, initFlag ? 1 : 0, cf.speed, cf.hue, cf.sat, cf.fade };
   initFlag = false;
 
   int32_t st[24];

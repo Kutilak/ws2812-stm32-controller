@@ -17,15 +17,15 @@ EN = {
         "The whole strip smoothly changes colour around the colour wheel. SPEED = rate.",
     "Běžící body (každá 3. LED). HUE/SAT = barva, SPEED = rychlost.":
         "Running dots (every 3rd LED). HUE/SAT = colour, SPEED = rate.",
-    "Jednobarevný podklad (výchozí modrá) s krátkými ostrými třpytkami. SPEED = četnost.":
-        "Solid background (default blue) with short sharp sparkles. SPEED = sparkle rate.",
-    "Tlumený podklad s jemným pomalým jiskřením. HUE/SAT = barva, SPEED = rychlost.":
-        "Dim background with gentle slow twinkling. HUE/SAT = colour, SPEED = rate.",
+    "Jednobarevný podklad (výchozí modrá) s krátkými ostrými třpytkami. SPEED = četnost, FADE = délka doznívání.":
+        "Solid background (default blue) with short sharp sparkles. SPEED = sparkle rate, FADE = afterglow length.",
+    "Tlumený podklad s jemným pomalým jiskřením. HUE/SAT = barva, SPEED = rychlost, FADE = délka doznívání.":
+        "Dim background with gentle slow twinkling. HUE/SAT = colour, SPEED = rate, FADE = afterglow length.",
     "Plamen od začátku pásku. SPEED = rychlost.": "Flames from the start of the strip. SPEED = rate.",
     "Plynulý přechod 8 barev z palety (dole). SPEED = rychlost.":
         "Smooth blend of the 8 palette colours (below). SPEED = rate.",
-    "Uživatelský skript (záložka Skript). Výchozí je ohňostroj. SPEED/HUE/SAT čte skript.":
-        "User script (Script tab). The default is fireworks. The script reads SPEED/HUE/SAT.",
+    "Uživatelský skript (záložka Skript). Výchozí je ohňostroj. SPEED/HUE/SAT/GLOW čte skript.":
+        "User script (Script tab). The default is fireworks. The script reads SPEED/HUE/SAT/GLOW.",
 
     # --- general ---
     "Není připojeno": "Not connected",
@@ -212,10 +212,32 @@ EN = {
     "Teplota všech barevných kroků:": "Temperature of all colour steps:",
     ("Krátký stisk tlačítka PB11: zhasnuto → krok 1 → … → poslední krok → zhasnuto. Podržení: zhasnout; ze zhasnutého stavu "
      "poslední krok. Krok je buď barva (teplota bílé) s jasem, nebo efekt s jeho nastavením (u efektu je jas poměr k celkovému "
-     "jasu). Změna mezi dvěma různými efekty: zhasnutí a rozsvícení (každé 1 s)."):
+     "jasu). Změna mezi dvěma různými efekty: zhasnutí a rozsvícení (každé s nastavenou dobou fade)."):
         ("Short press of the PB11 button: off → step 1 → … → last step → off. Hold: off; from off the last step. A step is "
          "either a colour (white temperature) with a brightness, or an effect with its own settings (for an effect the "
-         "brightness is relative to the global brightness). Changing between two different effects fades out and in (1 s each)."),
+         "brightness is relative to the global brightness). Changing between two different effects fades out and in (each with the set fade time)."),
+    "FADE (doznívání)": "FADE (afterglow)",
+    "Vybrat barvu…": "Pick colour…",
+    "Barva efektu (HUE/SAT)": "Effect colour (HUE/SAT)",
+    "Doba fade [× 0,1 s]": "Fade time [x 0.1 s]",
+    "Test rychlosti (doporučí baudrate)": "Speed test (recommends a baud rate)",
+    "OK": "OK",
+    "CHYBA zápisu": "write ERROR",
+    "CHYBA (ztraceno %d, poškozeno %d)": "ERROR (lost %d, damaged %d)",
+    "snímků/s": "frames/s",
+    "Žádná testovaná rychlost neprošla bez chyb – zkuste jiný kabel / USB port.":
+        "No tested speed passed without errors - try another cable / USB port.",
+    "DOPORUČENÍ: maximální rychlost %d Bd (nejvyšší bez chyby).": "RECOMMENDATION: maximum speed %d Bd (the highest without errors).",
+    "Zvládnuto až %.0f snímků/s při %d LED – víc než ~60 fps nepotřebujete (jak ukáže OpenRGB).":
+        "Handled up to %.0f frames/s with %d LEDs - you hardly need more than ~60 fps.",
+    "Poznámka: USB CDC (Blue Pill) rychlost portu ignoruje. Test posílá snímky tempem, jaké by unesla sériová linka dané rychlosti; v programu (OpenRGB…) lze zadat libovolnou rychlost.":
+        "Note: USB CDC (Blue Pill) ignores the port speed. The test sends frames at the pace a serial line of that speed would carry; any speed can be set in the program (OpenRGB...).",
+    "Test rychlosti: každá rychlost minimálně 5 s, od %d do %d Bd.": "Speed test: every speed for at least 5 s, from %d to %d Bd.",
+    "Testuji %d Bd … %.0f / %.0f s": "Testing %d Bd ... %.0f / %.0f s",
+    "Test přerušen.": "Test cancelled.",
+    "Test selhal: ": "Test failed: ",
+    "Spojení ztraceno.": "Connection lost.",
+    "Tmavý režim": "Dark mode",
     "Teplota všech kroků:": "Temperature of all steps:",
     "Teplota [K]": "Temperature [K]",
     "Jas [%]": "Brightness [%]",

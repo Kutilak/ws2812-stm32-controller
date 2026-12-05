@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.2.0
+
+### Added
+- **Colour picker** for HUE / SAT of the selected effect (Control tab), next to the sliders.
+- **FADE** parameter per effect (`FADE <1..255> [fx]`, slider in the GUI, 128 = normal, larger = longer): the length of the
+  sparkle afterglow of Glitter and Twinkle; scripts read it as the constant `GLOW` (`FADE` is already a script statement).
+- **Lamp fade time** (`LAMP FADE <0..100>` in 0.1 s, default 10 = 1 s, 0 = instant) with a slider in the Lamp tab.
+- GUI: **dark mode** (checkbox at the top right; follows the Windows setting on first start, then remembered; `--theme light|dark`).
+- GUI projects and the command export now include the lamp (steps, count, fade time) and FADE.
+
+- GUI: **Adalight speed test** (Adalight tab): every baud rate from 115200 to 1 000 000 is tested for 5 s with frames paced like a
+  serial line of that speed; a rate passes when every frame arrives undamaged and the last frame is shown correctly. The highest
+  passing rate is recommended. `GET` reports `bad=` (damaged Adalight frames) next to `frames=`.
+
+### Fixed
+- **Adalight** no longer gets stuck after a damaged / interrupted stream: the "Ada" header is found anywhere in the
+  stream (checksum-guarded), absurd frame sizes are rejected, binary garbage no longer triggers error replies (a host that
+  does not read the port, like OpenRGB, could block the MCU), and USB writes time out after 100 ms.
+
+### Changed
+- Settings format version 7: **saved settings are reset once** when updating from 1.1.x.
+
 ## 1.1.0
 
 ### Added

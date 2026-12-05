@@ -24,7 +24,8 @@ struct Settings {
   EffectCfg fx[FX_COUNT];    // settings of every effect
   uint8_t   pal[8][3];       // user palette (effect "Palette")
   uint8_t   lampCount;       // number of lamp steps (1..LAMP_STEPS_MAX)
-  uint8_t   _res[3];
+  uint8_t   lampFade;        // lamp fade time in 0.1 s (0 = instant, default 10 = 1 s)
+  uint8_t   _res[2];
   LampStep  lamp[LAMP_STEPS_MAX];
   uint32_t  checksum;
 };

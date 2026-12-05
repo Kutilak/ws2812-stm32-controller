@@ -13,6 +13,7 @@ file, Adalight (OpenRGB) test, console, English / Czech user interface.
 
 Options:
   --lang cs|en                 start in the given language (otherwise the saved / system language)
+  --theme light|dark           start in the given colour theme (otherwise the saved / system theme)
   --selftest [COMx]            automatic test against a connected device
   --export-ai-guide FILE       save the complete AI guide (no MCU needed)
   --version                    print the version
@@ -21,8 +22,10 @@ import colorsys
 import datetime
 import json
 import os
+import queue
 import re
 import sys
+import threading
 import time
 import webbrowser
 from pathlib import Path
@@ -53,7 +56,7 @@ LICENSE_FILE = ROOT / "LICENSE"
 MAX_LEDS = 128
 
 APP_NAME = "WS2812 STM32 Controller"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 APP_AUTHOR = "Tomáš Stránský"
 APP_URL = "https://github.com/Kutilak/ws2812-stm32-controller"
 ATTRIBUTION = "Based on %s by %s - %s" % (APP_NAME, APP_AUTHOR, APP_URL)
@@ -94,6 +97,35 @@ def set_language(code):
     LANG = code if code in LANGUAGES else "en"
 
 
+def _system_theme():
+    """Windows: the 'apps use light theme' setting; otherwise light."""
+    try:
+        import winreg
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+        return "light" if winreg.QueryValueEx(key, "AppsUseLightTheme")[0] else "dark"
+    except Exception:
+        return "light"
+
+
+THEME = load_config().get("theme") or _system_theme()
+if THEME not in ("light", "dark"):
+    THEME = "light"
+
+PALETTES = {
+    "light": {"err": "#b00020", "gutter_bg": "#eeeeee", "gutter_fg": "#777777", "comment": "#2e8b57", "kw": "#0033cc",
+              "func": "#8a2be2", "const": "#c25b00", "number": "#b00020", "errline": "#ffd0d0", "link": "#0645ad"},
+    "dark": {"bg": "#1f2124", "panel": "#2a2d31", "field": "#25282c", "fg": "#dde1e6", "muted": "#8b929b", "border": "#464a50",
+             "btn": "#383c42", "btn_active": "#4a4f57", "sel": "#2f5fb3", "err": "#ff7b7b", "gutter_bg": "#25282c",
+             "gutter_fg": "#7c838c", "comment": "#7fc98f", "kw": "#74a9ff", "func": "#c99bff", "const": "#ffb070",
+             "number": "#ff9a9a", "errline": "#5a2f33", "link": "#6cb6ff"},
+}
+
+
+def set_theme(name):
+    global THEME
+    THEME = name if name in PALETTES else "light"
+
+
 def _(text):
     """Translate a (Czech) GUI text into the current language; unknown texts stay unchanged."""
     return LANGUAGES.get(LANG, ("", {}))[1].get(text, text)
@@ -104,16 +136,18 @@ EFFECT_HELP = {
     "Rainbow": "Duha přes celý pásek, která se posouvá. SPEED = rychlost, SAT = sytost.",
     "ColorCycle": "Celý pásek plynule mění barvu přes celé barevné kolo. SPEED = rychlost.",
     "Chase": "Běžící body (každá 3. LED). HUE/SAT = barva, SPEED = rychlost.",
-    "Glitter": "Jednobarevný podklad (výchozí modrá) s krátkými ostrými třpytkami. SPEED = četnost.",
-    "Twinkle": "Tlumený podklad s jemným pomalým jiskřením. HUE/SAT = barva, SPEED = rychlost.",
+    "Glitter": "Jednobarevný podklad (výchozí modrá) s krátkými ostrými třpytkami. SPEED = četnost, FADE = délka doznívání.",
+    "Twinkle": "Tlumený podklad s jemným pomalým jiskřením. HUE/SAT = barva, SPEED = rychlost, FADE = délka doznívání.",
     "Fire": "Plamen od začátku pásku. SPEED = rychlost.",
     "Palette": "Plynulý přechod 8 barev z palety (dole). SPEED = rychlost.",
-    "Script": "Uživatelský skript (záložka Skript). Výchozí je ohňostroj. SPEED/HUE/SAT čte skript.",
+    "Script": "Uživatelský skript (záložka Skript). Výchozí je ohňostroj. SPEED/HUE/SAT/GLOW čte skript.",
 }
 
 KEYWORDS = {"IF", "ELSE", "END", "WHILE", "FOR", "TO", "FILL", "FADE", "PIX", "ADD", "PIXH", "ADDH"}
 FUNCS = {"RAND", "SIN", "SQRT", "ABS", "MIN", "MAX"}
-CONSTS = {"N", "T", "DT", "INIT", "SPEED", "HUE", "SAT", "M"}
+CONSTS = {"N", "T", "DT", "INIT", "SPEED", "HUE", "SAT", "GLOW", "M"}
+ADA_BAUDS = (115200, 230400, 460800, 921600, 1000000)   # speed test: every step is tested for >= 5 s
+FADE_FX = ("Glitter", "Twinkle", "Script")      # effects that use the FADE parameter
 
 AI_INTRO = (
     "You will write lighting-effect scripts for a WS2812 LED strip controller (STM32). Read the "
@@ -260,10 +294,16 @@ def parse_get(lines):
             m["ada_on"] = r.group(1) == "on"
             m["ada_active"] = r.group(2) == "1"
             m["ada_frames"] = int(r.group(3))
-        r = re.match(r"FX(\d+)\s+(\S+)\s+SPEED=(\d+)\s+HUE=(\d+)\s+SAT=(\d+)", l)
+            r = re.search(r"bad=(\d+)", l)
+            m["ada_bad"] = int(r.group(1)) if r else 0
+        r = re.match(r"FX(\d+)\s+(\S+)\s+SPEED=(\d+)\s+HUE=(\d+)\s+SAT=(\d+)(?:\s+FADE=(\d+))?", l)
         if r:
             m["fx"][int(r.group(1))] = {"name": r.group(2), "speed": int(r.group(3)),
-                                         "hue": int(r.group(4)), "sat": int(r.group(5))}
+                                         "hue": int(r.group(4)), "sat": int(r.group(5)),
+                                         "fade": int(r.group(6)) if r.group(6) else 128}
+        r = re.match(r"LAMPFADE=(\d+)", l)
+        if r:
+            m["lamp_fade"] = int(r.group(1))
         r = re.match(r"PAL(\d)=([0-9A-Fa-f]{6})", l)
         if r:
             m["pal"][int(r.group(1))] = r.group(2).upper()
@@ -294,6 +334,23 @@ def estimate_kelvin(hexc):
 def hue_hex(h, s=255, v=255):
     r, g, b = colorsys.hsv_to_rgb(h / 256.0, s / 255.0, v / 255.0)
     return "#%02x%02x%02x" % (int(r * 255), int(g * 255), int(b * 255))
+
+
+def lamp_commands(lamp):
+    """Lamp settings (count, fade time, steps) -> list of USB commands."""
+    if not lamp or not lamp.get("count"):
+        return []
+    cmds = ["LAMP COUNT %d" % lamp["count"]]
+    if lamp.get("fade") is not None:
+        cmds.append("LAMP FADE %d" % lamp["fade"])
+    for k, st in sorted((lamp.get("steps") or {}).items(), key=lambda kv: int(kv[0])):
+        if int(k) > lamp["count"]:
+            continue
+        if st.get("type") == "FX":
+            cmds.append("LAMP STEP %d FX %d %d" % (int(k), st["fx"], st["pct"]))
+        else:
+            cmds.append("LAMP STEP %d COLOR %s %d" % (int(k), st["rgb"], st["pct"]))
+    return cmds
 
 
 def prepare_script(text):
@@ -370,6 +427,7 @@ class App(tk.Tk):
         saved_script = self.script_text() if hasattr(self, "editor") else None
         saved_console = self.console.get("1.0", "end-1c") if hasattr(self, "console") else ""
         saved_tab = self.nb.index(self.nb.select()) if hasattr(self, "nb") and self.nb.tabs() else 0
+        self.style_theme()
         for w in self.winfo_children():
             w.destroy()
         self._prev_ids = []
@@ -404,10 +462,96 @@ class App(tk.Tk):
         self.set_connected_ui(self.link.connected)
         if self.model:
             self.apply_model_to_ui()
+        self.recolor(self)
         try:
             self.nb.select(saved_tab)
         except tk.TclError:
             pass
+
+    # ---------------------------------------------------------------- vzhled (light / dark)
+    def style_theme(self):
+        """Sets the ttk styles for the current theme (called before the widgets are (re)built)."""
+        st = ttk.Style(self)
+        if not hasattr(self, "_base_theme"):
+            self._base_theme = st.theme_use()
+            self._base_bg = self.cget("bg")
+        if THEME != "dark":
+            st.theme_use(self._base_theme)
+            self.configure(bg=self._base_bg)
+            for pat, col in (("background", "white"), ("foreground", "black")):
+                self.option_add("*TCombobox*Listbox." + pat, col)
+            return
+        p = PALETTES["dark"]
+        st.theme_use("clam")
+        self.configure(bg=p["bg"])
+        st.configure(".", background=p["bg"], foreground=p["fg"], fieldbackground=p["field"], bordercolor=p["border"],
+                     lightcolor=p["border"], darkcolor=p["border"], troughcolor=p["field"], insertcolor=p["fg"],
+                     selectbackground=p["sel"], selectforeground="#ffffff", focuscolor=p["sel"])
+        st.configure("TLabelframe", background=p["bg"], bordercolor=p["border"])
+        st.configure("TLabelframe.Label", background=p["bg"], foreground=p["fg"])
+        st.configure("TButton", background=p["btn"], foreground=p["fg"], bordercolor=p["border"], focuscolor=p["btn"], padding=(8, 3))
+        st.map("TButton", background=[("pressed", p["btn_active"]), ("active", p["btn_active"]), ("disabled", p["panel"])],
+               foreground=[("disabled", p["muted"])])
+        st.configure("TCheckbutton", background=p["bg"], foreground=p["fg"], indicatorbackground=p["field"],
+                     indicatorforeground=p["fg"])
+        st.map("TCheckbutton", background=[("active", p["bg"])], indicatorbackground=[("selected", p["sel"]), ("pressed", p["btn"])],
+               foreground=[("disabled", p["muted"])])
+        st.configure("TNotebook", background=p["bg"], bordercolor=p["border"], borderwidth=1)
+        st.configure("TNotebook.Tab", background=p["panel"], foreground=p["muted"], padding=(10, 4), bordercolor=p["border"])
+        st.map("TNotebook.Tab", background=[("selected", p["btn"]), ("active", p["btn_active"])],
+               foreground=[("selected", p["fg"]), ("active", p["fg"])])
+        for name in ("TCombobox", "TSpinbox", "TEntry"):
+            st.configure(name, fieldbackground=p["field"], background=p["btn"], foreground=p["fg"], arrowcolor=p["fg"],
+                         bordercolor=p["border"], insertcolor=p["fg"], selectbackground=p["sel"], selectforeground="#ffffff")
+        st.map("TCombobox", fieldbackground=[("readonly", p["field"]), ("disabled", p["panel"])],
+               foreground=[("readonly", p["fg"]), ("disabled", p["muted"])],
+               selectbackground=[("readonly", p["field"])], selectforeground=[("readonly", p["fg"])])
+        st.configure("TScrollbar", background=p["btn"], troughcolor=p["bg"], arrowcolor=p["fg"], bordercolor=p["bg"])
+        st.map("TScrollbar", background=[("active", p["btn_active"])])
+        st.configure("TScale", background=p["bg"], troughcolor=p["field"])
+        st.configure("TSeparator", background=p["border"])
+        for pat, col in (("background", p["field"]), ("foreground", p["fg"]),
+                         ("selectBackground", p["sel"]), ("selectForeground", "#ffffff")):
+            self.option_add("*TCombobox*Listbox." + pat, col)
+
+    def recolor(self, root):
+        """Colours the plain tk widgets (text, lists, sliders) of `root` for the dark theme."""
+        if THEME != "dark":
+            return
+        p = PALETTES["dark"]
+        stack = [root]
+        while stack:
+            w = stack.pop()
+            stack.extend(w.winfo_children())
+            cls = w.winfo_class()
+            try:
+                if cls == "Text":
+                    if w is getattr(self, "gutter", None):
+                        w.configure(background=p["gutter_bg"], foreground=p["gutter_fg"])
+                    elif w is not getattr(self, "console", None):
+                        w.configure(background=p["field"], foreground=p["fg"], insertbackground=p["fg"],
+                                    selectbackground=p["sel"], selectforeground="#ffffff")
+                elif cls == "Listbox":
+                    w.configure(background=p["field"], foreground=p["fg"], selectbackground=p["sel"],
+                                selectforeground="#ffffff", highlightthickness=0)
+                elif cls == "Scale":
+                    w.configure(background=p["bg"], foreground=p["fg"], troughcolor=p["field"], activebackground=p["btn_active"],
+                                highlightthickness=0)
+                elif cls == "Label" and str(w.cget("cursor")) == "hand2":
+                    w.configure(background=p["bg"], foreground=p["link"])
+                elif cls == "Toplevel":
+                    w.configure(bg=p["bg"])
+            except tk.TclError:
+                pass
+
+    def change_theme(self, name):
+        if name == THEME:
+            return
+        set_theme(name)
+        cfg = load_config()
+        cfg["theme"] = name
+        save_config(cfg)
+        self.build_ui()
 
     def change_language(self, code):
         if code == LANG:
@@ -494,6 +638,9 @@ class App(tk.Tk):
         self.preview_var = tk.BooleanVar(value=getattr(self, "_preview_on", True))
         ttk.Checkbutton(top, text=_("Živý náhled"), variable=self.preview_var,
                         command=lambda: setattr(self, "_preview_on", self.preview_var.get())).pack(side="right")
+        self.dark_var = tk.BooleanVar(value=THEME == "dark")
+        ttk.Checkbutton(top, text=_("Tmavý režim"), variable=self.dark_var,
+                        command=lambda: self.change_theme("dark" if self.dark_var.get() else "light")).pack(side="right", padx=(0, 12))
         names = [LANGUAGES[c][0] for c in LANGUAGES]
         self.lang_var = tk.StringVar(value=LANGUAGES[LANG][0])
         lang_cb = ttk.Combobox(top, textvariable=self.lang_var, values=names, width=9, state="readonly")
@@ -501,7 +648,8 @@ class App(tk.Tk):
         lang_cb.bind("<<ComboboxSelected>>", lambda e: self.change_language(
             next(c for c in LANGUAGES if LANGUAGES[c][0] == self.lang_var.get())))
         ttk.Label(top, text=_("Jazyk:")).pack(side="right", padx=(0, 4))
-        self.preview = tk.Canvas(self, height=26, bg="#101010", highlightthickness=0)
+        self.preview = tk.Canvas(self, height=26, bg="#101010", highlightthickness=1,
+                                 highlightbackground=PALETTES["dark"]["border"] if THEME == "dark" else "#101010")
         self.preview.pack(fill="x", padx=8, pady=(2, 6))
         self.preview.bind("<Configure>", lambda e: self._rebuild_preview(self._prev_n))
 
@@ -653,8 +801,13 @@ class App(tk.Tk):
         self.speed_s = self._scale(par, _("SPEED (rychlost)"), 1, 255, lambda v: self.debounce("speed", self.apply_param))
         self.hue_s = self._scale(par, _("HUE (odstín)"), 0, 255, lambda v: self.debounce("hue", self.apply_param))
         self.sat_s = self._scale(par, _("SAT (sytost)"), 0, 255, lambda v: self.debounce("sat", self.apply_param))
-        self.swatch = tk.Label(par, text=_("  barva  "), bg="#ff0000", width=12)
-        self.swatch.pack(anchor="w", padx=8, pady=(0, 6))
+        self.fade_s = self._scale(par, _("FADE (doznívání)"), 1, 255, lambda v: self.debounce("fade", self.apply_param))
+        row_c = ttk.Frame(par)
+        row_c.pack(fill="x", padx=8, pady=(0, 6))
+        self.swatch = tk.Label(row_c, text=_("  barva  "), bg="#ff0000", width=12, relief="sunken")
+        self.swatch.pack(side="left")
+        self.swatch.bind("<Button-1>", lambda e: self.pick_fx_color())
+        ttk.Button(row_c, text=_("Vybrat barvu…"), command=self.pick_fx_color).pack(side="left", padx=8)
 
         com = ttk.LabelFrame(mid, text=_("Společné"))
         com.pack(fill="x", padx=6, pady=6)
@@ -790,6 +943,8 @@ class App(tk.Tk):
         self.speed_s.set(fx["speed"])
         self.hue_s.set(fx["hue"])
         self.sat_s.set(fx["sat"])
+        self.fade_s.set(fx.get("fade", 128))
+        self.fade_s.configure(state="normal" if fx["name"] in FADE_FX else "disabled")
         self.swatch.configure(bg=hue_hex(fx["hue"], fx["sat"]))
         self.fx_desc.set(_(EFFECT_HELP.get(fx["name"], "")))
 
@@ -807,15 +962,37 @@ class App(tk.Tk):
         if self._updating or not self.link.connected:
             return
         e = self.selected_fx()
-        for key, scale in (("speed", self.speed_s), ("hue", self.hue_s), ("sat", self.sat_s)):
+        for key, scale in (("speed", self.speed_s), ("hue", self.hue_s), ("sat", self.sat_s), ("fade", self.fade_s)):
             v = int(scale.get())
             fx = self.model.get("fx", {}).get(e)
-            if fx is not None and fx[key] != v:
+            if fx is not None and fx.get(key) != v:
                 if self.send("%s %d %d" % (key.upper(), v, e), quiet=True)[0]:
                     fx[key] = v
         fx = self.model.get("fx", {}).get(e)
         if fx:
             self.swatch.configure(bg=hue_hex(fx["hue"], fx["sat"]))
+
+    def pick_fx_color(self):
+        """Colour picker for HUE + SAT of the selected effect."""
+        e = self.selected_fx()
+        fx = self.model.get("fx", {}).get(e)
+        if not fx or not self.link.connected:
+            return
+        c = colorchooser.askcolor(color=hue_hex(fx["hue"], fx["sat"]), title=_("Barva efektu (HUE/SAT)"))
+        if not c or not c[1]:
+            return
+        rgb = c[1].lstrip("#")
+        h, s, _v = colorsys.rgb_to_hsv(*(int(rgb[i:i + 2], 16) / 255.0 for i in (0, 2, 4)))
+        self.set_fx_color(int(round(h * 256)) % 256, int(round(s * 255)))
+
+    def set_fx_color(self, hue, sat):
+        """Set HUE and SAT of the selected effect (the sliders follow)."""
+        self._updating = True
+        self.hue_s.set(hue)
+        self.sat_s.set(sat)
+        self.update_idletasks()
+        self._updating = False
+        self.apply_param()
 
     def apply_bright(self):
         if not self._updating and self.link.connected:
@@ -871,10 +1048,16 @@ class App(tk.Tk):
         ttk.Label(top, text=_("Teplota všech barevných kroků:")).pack(side="left", padx=(24, 4))
         for k in (2200, 2700, 4000, 6000):
             ttk.Button(top, text="%d K" % k, width=7, command=lambda k=k: self.set_lamp_temp(None, k)).pack(side="left", padx=2)
+        row_f = ttk.Frame(t)
+        row_f.pack(fill="x", padx=10, pady=(0, 4))
+        self.lamp_fade_s = self._scale(row_f, _("Doba fade [× 0,1 s]"), 0, 100, lambda v: self.debounce("lfade", self.apply_lamp_fade),
+                                       label_w=20)
+        self.lamp_fade_s.set(10)
+        self._lamp_fade_ref = 10
         ttk.Label(t, justify="left", wraplength=960, text=_(
             "Krátký stisk tlačítka PB11: zhasnuto → krok 1 → … → poslední krok → zhasnuto. Podržení: zhasnout; ze zhasnutého stavu "
             "poslední krok. Krok je buď barva (teplota bílé) s jasem, nebo efekt s jeho nastavením (u efektu je jas poměr k celkovému "
-            "jasu). Změna mezi dvěma různými efekty: zhasnutí a rozsvícení (každé 1 s).")).pack(anchor="w", padx=10, pady=(0, 8))
+            "jasu). Změna mezi dvěma různými efekty: zhasnutí a rozsvícení (každé s nastavenou dobou fade).")).pack(anchor="w", padx=10, pady=(0, 8))
         self.lamp_rows_box = ttk.Frame(t)
         self.lamp_rows_box.pack(fill="x", padx=10)
         self.lamp_rows = []
@@ -1007,6 +1190,15 @@ class App(tk.Tk):
             r["pct_ref"] = v
             self.push_lamp_step(i)
 
+    def apply_lamp_fade(self):
+        """The fade time slider was moved by the user (units of 0.1 s)."""
+        if self._updating or not self.link.connected:
+            return
+        v = int(self.lamp_fade_s.get())
+        if v != self._lamp_fade_ref and self.send("LAMP FADE %d" % v, quiet=True)[0]:
+            self._lamp_fade_ref = v
+            self.model["lamp_fade"] = v
+
     def apply_lamp_count(self):
         if self._updating or not self.link.connected:
             return
@@ -1025,6 +1217,9 @@ class App(tk.Tk):
         if len(self.lamp_rows) != n:
             self._build_lamp_rows(n)
         self.lamp_count_var.set(str(n))
+        if m.get("lamp_fade") is not None:
+            self.lamp_fade_s.set(m["lamp_fade"])
+            self._lamp_fade_ref = m["lamp_fade"]
         names = self._fx_names()
         steps = m.get("lamp_steps") or {}
         for i, r in enumerate(self.lamp_rows):
@@ -1096,26 +1291,27 @@ class App(tk.Tk):
 
         body = ttk.Frame(t)
         body.pack(fill="both", expand=True, padx=6)
-        self.gutter = tk.Text(body, width=4, padx=4, takefocus=0, border=0, background="#eeeeee",
-                              foreground="#777777", font=("Consolas", 11), state="disabled")
+        P = PALETTES[THEME]
+        self.gutter = tk.Text(body, width=4, padx=4, takefocus=0, border=0, background=P["gutter_bg"],
+                              foreground=P["gutter_fg"], font=("Consolas", 11), state="disabled")
         self.gutter.pack(side="left", fill="y")
         self.editor = tk.Text(body, wrap="none", undo=True, font=("Consolas", 11), tabs=("1c",))
         sb = ttk.Scrollbar(body, orient="vertical", command=self._editor_yview)
         self.editor.configure(yscrollcommand=lambda a, b: (sb.set(a, b), self.gutter.yview_moveto(a)))
         self.editor.pack(side="left", fill="both", expand=True)
         sb.pack(side="left", fill="y")
-        self.editor.tag_configure("comment", foreground="#2e8b57")
-        self.editor.tag_configure("keyword", foreground="#0033cc", font=("Consolas", 11, "bold"))
-        self.editor.tag_configure("func", foreground="#8a2be2")
-        self.editor.tag_configure("const", foreground="#c25b00")
-        self.editor.tag_configure("number", foreground="#b00020")
-        self.editor.tag_configure("errline", background="#ffd0d0")
+        self.editor.tag_configure("comment", foreground=P["comment"])
+        self.editor.tag_configure("keyword", foreground=P["kw"], font=("Consolas", 11, "bold"))
+        self.editor.tag_configure("func", foreground=P["func"])
+        self.editor.tag_configure("const", foreground=P["const"])
+        self.editor.tag_configure("number", foreground=P["number"])
+        self.editor.tag_configure("errline", background=P["errline"])
         self.editor.bind("<<Modified>>", self._on_edit)
         self.editor.bind("<KeyRelease>", lambda e: self._update_cursor())
         self.editor.bind("<ButtonRelease>", lambda e: self._update_cursor())
         self.script_status_var = tk.StringVar(value="")
         self.script_err_var = tk.StringVar(value="")
-        ttk.Label(t, textvariable=self.script_err_var, foreground="#b00020").pack(fill="x", padx=8, pady=(4, 0))
+        ttk.Label(t, textvariable=self.script_err_var, foreground=P["err"]).pack(fill="x", padx=8, pady=(4, 0))
         ttk.Label(t, textvariable=self.script_status_var).pack(fill="x", padx=8, pady=(0, 6))
         self.editor.insert("1.0", _("; Nový skript – viz záložka AI pomocník nebo menu Příklady\n"
                                   "FOR i = 0 TO N - 1\n  PIXH i, HUE, SAT, 120\nEND\n"))
@@ -1388,7 +1584,9 @@ class App(tk.Tk):
         out = [_("Jas: %s   LED: %s   Proudový limit: %s mA   Aktivní efekt: %s") % (
             m.get("bright"), m.get("leds"), m.get("curlimit"), m.get("fx", {}).get(m.get("mode"), {}).get("name"))]
         for i, fx in sorted(m.get("fx", {}).items()):
-            out.append("  %d %-11s SPEED=%-3d HUE=%-3d SAT=%-3d" % (i, fx["name"], fx["speed"], fx["hue"], fx["sat"]))
+            out.append("  %d %-11s SPEED=%-3d HUE=%-3d SAT=%-3d FADE=%-3d" % (i, fx["name"], fx["speed"], fx["hue"], fx["sat"],
+                                                                                 fx.get("fade", 128)))
+        out.append("Lamp: %s steps, fade %s x 0.1 s" % (m.get("lamp_count"), m.get("lamp_fade")))
         out.append("Paleta: " + " ".join(m.get("pal", [])))
         return "\n".join(out)
 
@@ -1413,6 +1611,8 @@ class App(tk.Tk):
                 "curlimit": m.get("curlimit"),
                 "fx": {str(i): {k: v for k, v in fx.items()} for i, fx in m.get("fx", {}).items()},
                 "pal": m.get("pal"),
+                "lamp": {"count": m.get("lamp_count"), "fade": m.get("lamp_fade"),
+                         "steps": {str(k): dict(v) for k, v in (m.get("lamp_steps") or {}).items()}},
             },
             "script": self.script_text(),
         }
@@ -1435,10 +1635,12 @@ class App(tk.Tk):
         if s.get("curlimit") is not None:
             cmds.append("CURRLIMIT %d" % s["curlimit"])
         for i, fx in sorted(s.get("fx", {}).items(), key=lambda kv: int(kv[0])):
-            cmds += ["SPEED %d %s" % (fx["speed"], i), "HUE %d %s" % (fx["hue"], i), "SAT %d %s" % (fx["sat"], i)]
+            cmds += ["SPEED %d %s" % (fx["speed"], i), "HUE %d %s" % (fx["hue"], i), "SAT %d %s" % (fx["sat"], i),
+                     "FADE %d %s" % (fx.get("fade", 128), i)]
         for i, h in enumerate(s.get("pal") or []):
             if h:
                 cmds.append("PAL %d %s" % (i, h))
+        cmds += lamp_commands(s.get("lamp"))
         if s.get("mode") is not None:
             cmds.append("MODE %d" % s["mode"])
         bad = 0
@@ -1480,8 +1682,10 @@ class App(tk.Tk):
         lines = [_("; Příkazy pro terminál MCU (vložit po jednom řádku)"), "LEDS %s" % m.get("leds"),
                  "BRIGHT %s" % m.get("bright"), "CURRLIMIT %s" % m.get("curlimit")]
         for i, fx in sorted(m.get("fx", {}).items()):
-            lines += ["SPEED %d %d" % (fx["speed"], i), "HUE %d %d" % (fx["hue"], i), "SAT %d %d" % (fx["sat"], i)]
+            lines += ["SPEED %d %d" % (fx["speed"], i), "HUE %d %d" % (fx["hue"], i), "SAT %d %d" % (fx["sat"], i),
+                      "FADE %d %d" % (fx.get("fade", 128), i)]
         lines += ["PAL %d %s" % (i, h) for i, h in enumerate(m.get("pal", [])) if h]
+        lines += lamp_commands({"count": m.get("lamp_count"), "fade": m.get("lamp_fade"), "steps": m.get("lamp_steps")})
         lines += ["MODE %s" % m.get("mode"), "SAVE"]
         Path(p).write_text("\n".join(lines) + "\n", encoding="utf-8")
         self.info(_("Příkazy uloženy: ") + p)
@@ -1547,6 +1751,7 @@ class App(tk.Tk):
         txt.insert("1.0", text)
         txt.configure(state="disabled")
         txt.pack(fill="both", expand=True)
+        self.recolor(win)
 
     def _build_ada_tab(self):
         t = self.tab_ada = ttk.Frame(self.nb)
@@ -1572,7 +1777,16 @@ class App(tk.Tk):
         ttk.Button(row, text=_("Zastavit test"), command=self.ada_test_stop).pack(side="left")
         ttk.Button(row, text="Odpojit od portu (uvolnit pro OpenRGB)", command=self.disconnect).pack(side="right")
         self.ada_status_var = tk.StringVar(value="")
-        ttk.Label(t, textvariable=self.ada_status_var).pack(anchor="w", padx=12, pady=8)
+        ttk.Label(t, textvariable=self.ada_status_var).pack(anchor="w", padx=12, pady=(8, 2))
+        row2 = ttk.Frame(t)
+        row2.pack(fill="x", padx=12, pady=4)
+        ttk.Button(row2, text=_("Test rychlosti (doporučí baudrate)"), command=self.ada_speed_start).pack(side="left")
+        self.ada_speed_var = tk.StringVar(value="")
+        ttk.Label(row2, textvariable=self.ada_speed_var).pack(side="left", padx=12)
+        self.ada_speed_out = tk.Text(t, height=11, font=("Consolas", 10), state="disabled")
+        self.ada_speed_out.pack(fill="x", padx=12, pady=(0, 8))
+        self._ada_speed = False
+        self._ada_cancel = False
 
     def apply_ada(self):
         if not self._updating:
@@ -1618,7 +1832,181 @@ class App(tk.Tk):
         self.draw_preview(["%02x%02x%02x" % c for c in cols])
         self.after(33, self._ada_tick)
 
+    # ---- speed test: recommends the highest baud rate that runs without errors
+    def _ada_counters(self):
+        """(received frames, damaged frames) from the MCU."""
+        ok, lines = self.link.cmd("GET", quiet=True)
+        m = parse_get(lines)
+        return m.get("ada_frames", 0), m.get("ada_bad", 0)
+
+    @staticmethod
+    def _ada_pattern(n, k):
+        return [((k * 7 + i * 3) & 255, (k + i * 5) & 255, (i * 11 + k * 13) & 255) for i in range(n)]
+
+    def ada_speed_run(self, secs=5.0, bauds=ADA_BAUDS, progress=None, on_result=None, cancel=lambda: False):
+        """Blocking test (runs in a thread in the GUI). The USB CDC port ignores the baud rate, so every rate is
+        emulated: frames are sent at the pace a real serial line of that speed would carry them (10 bits per byte) for
+        `secs` seconds. A rate passes when the MCU received every frame, counted no damaged frame and shows the last frame
+        correctly. The next rate is tested only if the previous one passed. Returns (results, recommended baud or None)."""
+        link = self.link
+        if not link.connected:
+            raise LinkError(_("Není připojeno"))
+        ser = link.ser
+        n = self.model.get("leds") or 30
+        old_baud = ser.baudrate
+        results, recommended = [], None
+        link.cmd("ADALIGHT 0", quiet=True)
+        link.cmd("ADALIGHT 1", quiet=True)
+        try:
+            for b in bauds:
+                if cancel():
+                    break
+                ser.baudrate = b
+                time.sleep(0.3)
+                ser.reset_input_buffer()
+                base_f, base_b = self._ada_counters()
+                sent, werr, last = 0, False, None
+                period = (n * 3 + 6) * 10.0 / b          # seconds a serial line of this speed needs for one frame
+                t0 = time.perf_counter()
+                nxt = t0
+                while time.perf_counter() - t0 < secs and not cancel():
+                    last = self._ada_pattern(n, sent)
+                    try:
+                        ser.write(self.ada_frame(last))
+                    except (serial.SerialException, OSError):
+                        werr = True
+                        break
+                    sent += 1
+                    if progress and sent % 25 == 0:
+                        progress(b, time.perf_counter() - t0, secs)
+                    nxt += period
+                    while True:                           # precise pacing (sleep, then spin for the last 2 ms)
+                        rest = nxt - time.perf_counter()
+                        if rest <= 0:
+                            break
+                        if rest > 0.003:
+                            time.sleep(rest - 0.002)
+                dur = max(time.perf_counter() - t0, 1e-6)
+                time.sleep(0.4)
+                try:
+                    ser.reset_output_buffer()
+                except Exception:
+                    pass
+                ser.reset_input_buffer()
+                got_f, got_b = self._ada_counters()
+                ok, lines = link.cmd("PIXELS", quiet=True)
+                shown = lines[0].split()[1:] if ok and lines else []
+                want = ["%02X%02X%02X" % c for c in last] if last else []
+                r = {"baud": b, "sent": sent, "got": got_f - base_f, "bad": got_b - base_b, "write_error": werr,
+                     "pixels_ok": shown == want, "fps": sent / dur, "kBps": sent * (n * 3 + 6) / dur / 1024.0, "secs": dur}
+                r["ok"] = (sent > 0 and r["got"] == sent and r["bad"] == 0 and not werr and r["pixels_ok"]
+                           and not cancel() and dur >= min(secs, 5.0) * 0.9)
+                results.append(r)
+                if on_result:
+                    on_result(r)
+                if not r["ok"]:
+                    break
+                recommended = b
+        finally:
+            try:
+                ser.baudrate = old_baud
+                time.sleep(0.2)
+                ser.reset_input_buffer()
+                link.cmd("ADALIGHT 0", quiet=True)      # immediately back to the effects
+                link.cmd("ADALIGHT 1", quiet=True)
+            except Exception:
+                pass
+        return results, recommended
+
+    def _ada_result_line(self, r):
+        if r["ok"]:
+            st = _("OK")
+        elif r["write_error"]:
+            st = _("CHYBA zápisu")
+        else:
+            st = _("CHYBA (ztraceno %d, poškozeno %d)") % (max(0, r["sent"] - r["got"]), r["bad"])
+        return "%8d Bd  %5.0f %s  %6.0f kB/s  %s" % (r["baud"], r["fps"], _("snímků/s"), r["kBps"], st)
+
+    def _ada_summary(self, results, rec):
+        n = self.model.get("leds") or 30
+        best = max((r["fps"] for r in results if r["ok"]), default=0)
+        if rec is None:
+            head = _("Žádná testovaná rychlost neprošla bez chyb – zkuste jiný kabel / USB port.")
+        else:
+            head = _("DOPORUČENÍ: maximální rychlost %d Bd (nejvyšší bez chyby).") % rec
+        out = [head]
+        if best:
+            out.append(_("Zvládnuto až %.0f snímků/s při %d LED – víc než ~60 fps nepotřebujete (jak ukáže OpenRGB).")
+                       % (best, n))
+        out.append(_("Poznámka: USB CDC (Blue Pill) rychlost portu ignoruje. Test posílá snímky tempem, jaké by unesla "
+                     "sériová linka dané rychlosti; v programu (OpenRGB…) lze zadat libovolnou rychlost."))
+        return "\n".join(out)
+
+    def _ada_out_add(self, text):
+        self.ada_speed_out.configure(state="normal")
+        self.ada_speed_out.insert("end", text + "\n")
+        self.ada_speed_out.see("end")
+        self.ada_speed_out.configure(state="disabled")
+
+    def ada_speed_start(self):
+        if not self.link.connected:
+            self.error(_("Nejdřív se připojte k MCU."))
+            return
+        if self._ada_running or self._ada_speed:
+            return
+        self.ada_speed_out.configure(state="normal")
+        self.ada_speed_out.delete("1.0", "end")
+        self.ada_speed_out.configure(state="disabled")
+        self._ada_out_add(_("Test rychlosti: každá rychlost minimálně 5 s, od %d do %d Bd.") % (ADA_BAUDS[0], ADA_BAUDS[-1]))
+        self._ada_running = True        # pauses the periodic refresh
+        self._ada_speed = True
+        self._ada_cancel = False
+        q = self._ada_q = queue.Queue()
+
+        def work():
+            try:
+                res, rec = self.ada_speed_run(
+                    5.0, ADA_BAUDS, progress=lambda b, t, s: q.put(("p", (b, t, s))),
+                    on_result=lambda r: q.put(("r", r)), cancel=lambda: self._ada_cancel)
+                q.put(("done", (res, rec)))
+            except Exception as e:                      # noqa: BLE001 - reported in the GUI
+                q.put(("err", str(e)))
+
+        threading.Thread(target=work, daemon=True).start()
+        self.after(100, self._ada_speed_poll)
+
+    def _ada_speed_poll(self):
+        finished = False
+        try:
+            while True:
+                kind, val = self._ada_q.get_nowait()
+                if kind == "p":
+                    self.ada_speed_var.set(_("Testuji %d Bd … %.0f / %.0f s") % (val[0], val[1], val[2]))
+                elif kind == "r":
+                    self._ada_out_add(self._ada_result_line(val))
+                elif kind == "done":
+                    self._ada_out_add("")
+                    self._ada_out_add(self._ada_summary(*val) if not self._ada_cancel else _("Test přerušen."))
+                    self.ada_speed_var.set("")
+                    finished = True
+                elif kind == "err":
+                    self._ada_out_add(_("Test selhal: ") + val)
+                    self.ada_speed_var.set("")
+                    finished = True
+        except queue.Empty:
+            pass
+        if finished:
+            self._ada_speed = False
+            self._ada_running = False
+            if not self.link.connected:
+                self.on_link_error(_("Spojení ztraceno."))
+        else:
+            self.after(100, self._ada_speed_poll)
+
     def ada_test_stop(self):
+        if self._ada_speed:
+            self._ada_cancel = True
+            return
         if self._ada_running:
             self._ada_running = False
             if self.link.connected:
@@ -1693,6 +2081,44 @@ def run_selftest(port):
     app.set_palette(0, "FF8000")
     check("paleta", app.model["pal"][0] == "FF8000")
 
+    # barva efektu (HUE/SAT z vyberu barvy) + parametr FADE
+    app.fx_list.selection_clear(0, "end")
+    app.fx_list.selection_set(4)
+    app.on_fx_select()
+    app.set_fx_color(170, 200)
+    app.refresh()
+    check("barva efektu HUE/SAT", app.model["fx"][4]["hue"] == 170 and app.model["fx"][4]["sat"] == 200, app.model["fx"][4])
+    app.fade_s.set(200)
+    app.apply_param()
+    app.refresh()
+    check("FADE efektu", app.model["fx"][4]["fade"] == 200, app.model["fx"][4])
+    check("FADE: tahlo aktivni jen u efektu s doznivanim",
+          str(app.fade_s.cget("state")) != "disabled" and (app.fx_list.selection_set(1) or app.on_fx_select() or True)
+          and str(app.fade_s.cget("state")) == "disabled")
+    ok, lines = app.send("FADE 0 4", quiet=True)
+    check("FADE 0 je odmitnuto", not ok)
+    app.send("HUE 160 4")
+    app.send("SAT 255 4")
+    app.send("FADE 128 4")
+    app.send("LAMP FADE 25")
+    app.refresh()
+    check("doba fade lampy", app.model.get("lamp_fade") == 25 and int(app.lamp_fade_s.get()) == 25, app.model.get("lamp_fade"))
+    ok, lines = app.send("LAMP FADE 101", quiet=True)
+    check("LAMP FADE 101 je odmitnuto", not ok)
+    app.lamp_fade_s.set(0)
+    app.apply_lamp_fade()
+    app.refresh()
+    check("doba fade lampy z GUI (0 = hned)", app.model.get("lamp_fade") == 0, app.model.get("lamp_fade"))
+    app.send("LAMP 2")
+    time.sleep(0.3)
+    app.send("LAMP 0")
+    cmds = lamp_commands({"count": 3, "fade": 12, "steps": {"1": {"type": "COLOR", "rgb": "FF8C2D", "pct": 5}, "2": {"type": "FX", "fx": 4, "pct": 50}}})
+    check("lamp_commands", cmds == ["LAMP COUNT 3", "LAMP FADE 12", "LAMP STEP 1 COLOR FF8C2D 5", "LAMP STEP 2 FX 4 50"], cmds)
+    app.send("LAMP FADE 10")
+    app.fx_list.selection_clear(0, "end")
+    app.fx_list.selection_set(1)
+    app.on_fx_select()
+
     # nahled
     ok, lines = app.send("PIXELS", quiet=True)
     check("nahled PIXELS", ok and lines[0].startswith("PIXELS") and len(lines[0].split()) - 1 == app.model["leds"])
@@ -1736,6 +2162,10 @@ def run_selftest(port):
     ok, lines = app.send("PIXELS", quiet=True)
     check("Adalight snimek prijat", ok and lines[0].split()[1] == "FF0000", lines[0][:30])
     app._ada_running = False
+    results, rec = app.ada_speed_run(1.0, (115200, 1000000))
+    check("test rychlosti Adalight (1 s na rychlost)", rec == 1000000 and all(r["ok"] for r in results),
+          [(r["baud"], r["sent"], r["got"], r["bad"], r["pixels_ok"]) for r in results])
+    check("test rychlosti ma propustnost", all(r["fps"] > 20 for r in results), [round(r["fps"]) for r in results])
     app.send("ADALIGHT 0")
     app.send("ADALIGHT 1")
 
@@ -1793,12 +2223,25 @@ def run_selftest(port):
 
     # obnova puvodniho stavu
     app.apply_settings({"leds": m0["leds"], "bright": m0["bright"], "curlimit": m0["curlimit"],
-                        "fx": {str(i): v for i, v in m0["fx"].items()}, "pal": m0["pal"], "mode": m0["mode"]})
+                        "fx": {str(i): v for i, v in m0["fx"].items()}, "pal": m0["pal"], "mode": m0["mode"],
+                        "lamp": {"count": m0.get("lamp_count"), "fade": m0.get("lamp_fade"), "steps": m0.get("lamp_steps")}})
     app.send("PROG DEMO FIREWORKS")
     app.send("MODE %d" % m0["mode"])
     app.send("SAVE")
     app.refresh()
     check("obnoven puvodni stav", app.model["bright"] == m0["bright"] and app.model["mode"] == m0["mode"])
+    # dark mode keeps the editor text and the connection
+    before = app.script_text()
+    old_theme = THEME
+    app.change_theme("dark" if old_theme == "light" else "light")
+    check("theme switched", THEME != old_theme and (str(app.editor.cget("background")) == PALETTES["dark"]["field"]) == (THEME == "dark"),
+          (THEME, app.editor.cget("background")))
+    check("script kept after theme change", app.script_text().strip() == before.strip())
+    check("connection kept after theme change", app.link.connected)
+    app.change_theme(old_theme)
+    cfg = load_config()
+    cfg["theme"] = old_theme
+    save_config(cfg)
     # language switching keeps the editor text and the connection
     before = app.script_text()
     old_lang = LANG
@@ -1834,6 +2277,8 @@ if __name__ == "__main__":
         sys.exit(0)
     if "--lang" in sys.argv:
         set_language(sys.argv[sys.argv.index("--lang") + 1])
+    if "--theme" in sys.argv:
+        set_theme(sys.argv[sys.argv.index("--theme") + 1])
     try:                                    # sharp text on high-DPI displays (Windows)
         import ctypes
         ctypes.windll.shcore.SetProcessDpiAwareness(1)

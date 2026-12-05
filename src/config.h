@@ -7,7 +7,7 @@
 
 // ---------- Version / identity ----------
 #define FW_NAME     "WS2812 STM32 Controller"
-#define FW_VERSION  "1.1.0"
+#define FW_VERSION  "1.2.0"
 #define FW_AUTHOR   "Tomas Stransky"
 #define FW_URL      "https://github.com/Kutilak/ws2812-stm32-controller"
 
@@ -59,5 +59,5 @@ struct EffectCfg {
   uint8_t speed;   // 1..255
   uint8_t hue;     // 0..255
   uint8_t sat;     // 0..255 (0 = white)
-  uint8_t _res;
+  uint8_t fade;    // 1..255: length of the fade / afterglow (128 = normal, higher = slower)
 };

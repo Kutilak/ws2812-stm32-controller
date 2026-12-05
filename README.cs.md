@@ -61,6 +61,7 @@ POWER <0|1>
 BRIGHT <0..255>
 LEDS <1..128>             počet LED (MAX_LEDS v config.h)
 SPEED|HUE|SAT <v> [efekt] parametr aktuálního nebo zadaného efektu
+FADE <1..255> [efekt]     délka doznívání (Glitter / Twinkle; 128 = normální; konstanta skriptu GLOW)
 PAL <0..7> <RRGGBB>       barva uživatelské palety
 SAVE | LOAD | RESET
 ```
@@ -91,7 +92,7 @@ Flash je téměř plná (MCU hlásí 64 kB) – dlouhé texty (návody pro AI) p
 ## Vlastní efekty (skripty, efekt 8) a AI
 
 MCU obsahuje malý skriptovací jazyk. Skript se spouští jednou za snímek, má proměnné `a..z`, paměť `M[0..127]`,
-fyzikální konstanty (`DT`, `T`, `N`, `SPEED`, `HUE`, `SAT`) a kreslicí příkazy (`PIXH`, `ADDH`, `FADE`, ...).
+fyzikální konstanty (`DT`, `T`, `N`, `SPEED`, `HUE`, `SAT`, `GLOW`) a kreslicí příkazy (`PIXH`, `ADDH`, `FADE`, ...).
 
 1. V terminálu k MCU pošli `HELP AI` (nebo použij hotový text v [docs/help_ai.txt](docs/help_ai.txt)) a vlož ho do chatu s AI.
 2. Požádej o efekt („udělej pomalé vlny“, „ohňostroj s dvoubarevnými výbuchy“…).
@@ -154,9 +155,9 @@ Přes USB: `SLEEP [minuty]` (default 30, `SLEEP 0` zruší), `GET` ukazuje zbýv
 
 `tools/ws2812_gui.py` (Windows: dvojklik na `tools/start_gui.bat`, vyžaduje Python a `pip install pyserial`).
 
-- **Ovládání** – výběr efektu, rychlost / odstín / sytost každého efektu, jas, počet LED, proudový limit, spánek,
+- **Ovládání** – výběr efektu, rychlost / odstín / sytost (s výběrem barvy) / doznívání každého efektu, jas, počet LED, proudový limit, spánek,
   nouzový režim, editor palety (klik na barvu), uložení do paměti MCU, tovární nastavení. Nahoře živý náhled pásku.
-- **Lampička** – počet kroků (1–10); každý krok je barva (výběr barvy nebo posuvník teploty bílé) s vlastním jasem, nebo efekt
+- **Lampička** – doba fade (0–10 s), počet kroků (1–10); každý krok je barva (výběr barvy nebo posuvník teploty bílé) s vlastním jasem, nebo efekt
   s jasem; tlačítka pro zobrazení kroku; předvolby teploty pro všechny barevné kroky.
 - **Skript** – editor se zvýrazněním syntaxe a číslováním řádků, příklady (kometa, déšť, meteory, polární záře,
   dýchání + vestavěné), nahrání do MCU (F5), chyba `ERR line N` se zvýrazní přímo v editoru.
@@ -165,7 +166,7 @@ Přes USB: `SLEEP [minuty]` (default 30, `SLEEP 0` zruší), `GET` ukazuje zbýv
   vyjme kód (i z bloku ```) a nahraje ho do editoru nebo rovnou do MCU.
 - **Soubory a paměť** – načtení nastavení z MCU, uložení / načtení projektu (`.json` s nastavením i skriptem),
   export jako příkazy. Každý nahraný skript se ukládá do `~/.ws2812_gui/scripts` (MCU zdrojový text nedrží).
-- **Adalight / OpenRGB** – návod a test; **Konzole** – surová komunikace s MCU.
+- **Adalight / OpenRGB** – návod, test a **test rychlosti** (každá rychlost 115200 … 1 000 000 Bd 5 s, tempem sériové linky; doporučí nejvyšší rychlost bez chyb); **Konzole** – surová komunikace s MCU.
 
 Kompletní návod pro AI bez GUI je v `docs/ai_guide_full.txt` (vytvoří ho `python tools/ws2812_gui.py --export-ai-guide soubor`);
 pokročilá část je v `tools/ai_advanced_guide.txt`, ověřené příklady v `tools/examples/`.

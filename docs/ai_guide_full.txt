@@ -28,7 +28,8 @@ the last. There is no main loop and no function: you write one frame step.
 - INIT is 1 only in the first frame after the effect starts (use it for setup), otherwise 0.
 - DT = milliseconds since the previous frame (about 16), T = milliseconds since start.
   Do physics with DT so speed does not depend on the frame rate.
-- SPEED (1..255, default 128 = normal), HUE (0..255), SAT (0..255) are knobs the user can
+- SPEED (1..255, default 128 = normal), HUE (0..255), SAT (0..255), GLOW (1..255, 128 = normal,
+  larger = longer trails; = FADE setting) are knobs the user can
   change live. Honour SPEED by scaling time: d = MIN(DT, 50) * SPEED / 128, then use d.
 - N = number of LEDs (small, often 10, max 128). Never hard-code the LED count; scale with N.
 
@@ -40,7 +41,7 @@ products below 2 000 000 000 (overflow wraps silently). Literal constants are li
 Names are case-sensitive:
   a..z            26 variables (lowercase single letter)
   M[expr]         memory array, indices 0..127 (out of range: reads 0, writes ignored)
-  N T DT INIT SPEED HUE SAT    read-only values (UPPERCASE)
+  N T DT INIT SPEED HUE SAT GLOW    read-only values (UPPERCASE)
 Operators, highest precedence first (C-like): unary - ! ~ ; * / % ; + - ; << >> ;
   < > <= >= ; == != ; & ; ^ ; | ; && ; ||   (comparisons and logic give 0 or 1; no short-circuit)
 Parentheses are allowed. Functions:
@@ -314,7 +315,7 @@ Measured sizes: breathe 49, aurora 54, comet 80, rain 98, meteors 122, fireworks
 
  1. Assignment uses a single "=", comparison uses "==". "IF x = 1" is an error.
  2. Variables are single LOWERCASE letters a..z. UPPERCASE names are constants (N T DT INIT SPEED
-    HUE SAT) or the array M. "x1", "pos", "speed" are NOT variables.
+    HUE SAT GLOW) or the array M. "x1", "pos", "speed" are NOT variables.
  3. No "+=", "++", no ternary operator, no functions, no strings, no BREAK/CONTINUE.
  4. Every IF / WHILE / FOR needs its own END. ELSE belongs to the nearest IF.
  5. Commands take comma-separated arguments: PIXH i, h, s, v  (not spaces).
@@ -324,7 +325,9 @@ Measured sizes: breathe 49, aurora 54, comet 80, rain 98, meteors 122, fireworks
  8. RAND(n) returns 0..n-1; RAND(0) returns 0.
  9. SIN(x) has period 256 and returns -256..256 (not -1..1). Scale: v = 128 + SIN(x) / 2.
 10. FOR a TO b evaluates b once and counts a, a+1, ..., b (inclusive). FOR k = 0 TO c - 1 for c items.
-11. HUE/SAT/SPEED are per-effect settings the USER controls; do not assign to them.
+11. HUE/SAT/SPEED/GLOW are per-effect settings the USER controls; do not assign to them.
+    GLOW (1..255, 128 = normal, larger = longer; the "FADE" slider in the GUI) is meant for the
+    length of trails / afterglow, e.g. the statement  FADE 256 - 40 * 128 / GLOW  (keep factor).
 12. The first frame has INIT == 1 and all M[] zero: initialise tables there.
 13. Pixels persist between frames. If the effect should not leave trails, redraw every pixel
     (FILL 0,0,0 first) or use FOR ... PIXH over all LEDs.

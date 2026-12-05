@@ -56,6 +56,12 @@ Rgb hsv2rgb(uint8_t h, uint8_t s, uint8_t v) {
 static inline uint8_t qsub8(uint8_t a, uint8_t b) { return a > b ? a - b : 0; }
 static inline uint8_t qadd8(uint8_t a, uint8_t b) { return (a + b > 255) ? 255 : a + b; }
 
+// Per-frame step for a fade whose normal (fade = 128) step is 'base': a longer fade = a smaller step.
+static inline uint8_t fadeStep(uint16_t base, uint8_t fade) {
+  uint16_t s = (uint16_t)(base * 128u / (fade ? fade : 1));
+  return s < 1 ? 1 : (s > 255 ? 255 : (uint8_t)s);
+}
+
 static inline void fade(Rgb* px, uint16_t n, uint8_t keep) {   // keep/256 remains
   for (uint16_t i = 0; i < n; i++) {
     px[i].r = (px[i].r * keep) >> 8;
@@ -104,9 +110,9 @@ void fx_render(Rgb* px, uint16_t n, uint32_t dt) {
       break;
     }
     case 4: {  // Glitter - solid background (default blue) with short sharp sparkles
-      // The background is a fixed, fairly bright colour. A random LED flashes to (almost) white
+      // FADE = length of the sparkle afterglow. The background is a fixed, fairly bright colour. A random LED flashes to (almost) white
       // and quickly fades back to the background. SPEED = sparkle rate and length.
-      uint8_t fall = 12 + c.speed / 5;                  // fade per frame (quick fade-out)
+      uint8_t fall = fadeStep(12 + c.speed / 5, c.fade);   // fade per frame (quick fade-out)
       uint8_t chance = 1 + c.speed / 30;                // probability per 10000 per frame and LED
       Rgb base = hsv2rgb(c.hue, c.sat, 150);
       Rgb peak = hsv2rgb(c.hue, c.sat / 4, 255);
@@ -122,7 +128,7 @@ void fx_render(Rgb* px, uint16_t n, uint32_t dt) {
     case 5: {  // Twinkle - blue background with gentle slow twinkling
       // Base: dim colour (default blue). Every LED now and then smoothly
       // brightens towards a lighter colour and slowly fades.
-      uint8_t fall = c.speed / 20 ? c.speed / 20 : 1;
+      uint8_t fall = fadeStep(c.speed / 20 ? c.speed / 20 : 1, c.fade);
       uint8_t rise = fall * 2;
       uint8_t chance = 1 + c.speed / 40;               // per mille per frame and LED
       Rgb base = hsv2rgb(c.hue, c.sat, 70);

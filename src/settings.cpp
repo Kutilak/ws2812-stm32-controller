@@ -6,7 +6,7 @@
 #include "settings.h"
 
 #define SETTINGS_MAGIC   0x57533231UL   // "WS21"
-#define SETTINGS_VERSION 6
+#define SETTINGS_VERSION 7
 
 Settings g;
 
@@ -28,7 +28,7 @@ void settings_defaults() {
   g.brightness = 80;
   g.power = 1;
   g.curLimit = DEFAULT_CURRENT_LIMIT_100MA;
-  for (int i = 0; i < FX_COUNT; i++) g.fx[i] = { 128, 0, 255, 0 };
+  for (int i = 0; i < FX_COUNT; i++) g.fx[i] = { 128, 0, 255, 128 };
   const uint8_t spd[FX_COUNT] = { 128, 30, 25, 30, 60, 40, 70, 30, 128 };
   for (int i = 0; i < FX_COUNT; i++) g.fx[i].speed = spd[i];
   g.fx[3].hue = 85;    // Chase: green
@@ -39,6 +39,7 @@ void settings_defaults() {
   };
   memcpy(g.pal, pal, sizeof(pal));
   g.lampCount = 3;
+  g.lampFade = 10;
   for (int s = 0; s < LAMP_STEPS_MAX; s++) g.lamp[s] = { LAMP_FX_NONE, 100, { 255, 140, 45 }, 0 };   // warm white
   g.lamp[0].pct = 5; g.lamp[1].pct = 20; g.lamp[2].pct = 70;
 }
@@ -47,7 +48,7 @@ bool settings_load() {
   const Settings* f = (const Settings*)SETTINGS_ADDR;
   if (f->magic == SETTINGS_MAGIC && f->version == SETTINGS_VERSION &&
       f->checksum == calcChecksum(*f) && f->numLeds >= 1 && f->numLeds <= MAX_LEDS &&
-      f->mode < FX_COUNT && f->lampCount >= 1 && f->lampCount <= LAMP_STEPS_MAX) {
+      f->mode < FX_COUNT && f->lampCount >= 1 && f->lampCount <= LAMP_STEPS_MAX && f->lampFade <= 100) {
     memcpy(&g, f, sizeof(g));
     if (g.curLimit == 0) g.curLimit = DEFAULT_CURRENT_LIMIT_100MA;   // older save without a limit
     return true;

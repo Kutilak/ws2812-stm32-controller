@@ -2,7 +2,15 @@
 
 Controller for WS2812 LED strips on an STM32F103 (Blue Pill) with a PC control application.
 
-### What's new in v1.1.0
+### What's new in v1.2.0
+
+- **Colour picker** for the hue / saturation of every effect, a per-effect **FADE** (afterglow) slider for Glitter / Twinkle
+  (scripts read it as `GLOW`) and an adjustable **lamp fade time** (0–10 s).
+- Projects and command export now include the lamp configuration.
+- **Note:** the settings format changed - saved settings are reset once when updating from 1.1.x.
+- Full list: [CHANGELOG.md](https://github.com/Kutilak/ws2812-stm32-controller/blob/main/CHANGELOG.md)
+
+### Earlier: v1.1.0
 
 - **Lamp mode** on a fifth button (PB11): 1–10 steps, each a colour / white temperature with its own brightness or an
   effect with its own settings, 1 s fades between all states; configurable in the new **Lamp** tab and over USB.

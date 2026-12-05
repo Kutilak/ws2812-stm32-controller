@@ -16,9 +16,9 @@ Author: **Tomáš Stránský** – https://github.com/Kutilak/ws2812-stm32-contr
 - Settings are saved to flash (automatically 10 s after the last change)
 - **Scripting language** compiled in the MCU - effects such as comet, rain, meteors, aurora, fireworks
 - **AI helper:** a ready-made guide + prompt builder so any AI chat can write effects for you
-- **GUI** (Windows/Python): control, lamp editor, live preview, script editor, files & backup, Adalight test; English / Czech
+- **GUI** (Windows/Python): control, lamp editor, live preview, script editor, files & backup, Adalight test; English / Czech; light / dark theme
 - **Adalight** USB mode (OpenRGB, Hyperion, ...)
-- **Lamp** button: 1–10 steps, each a colour / white temperature with its own brightness or an effect, 1 s fades
+- **Lamp** button: 1–10 steps, each a colour / white temperature with its own brightness or an effect, adjustable fade time (default 1 s)
 - Software **current limiter**, **sleep timer**, **safe mode** (hold a button at start-up)
 
 ## Download
@@ -83,10 +83,12 @@ POWER <0|1>               off / on
 BRIGHT <0..255>           global brightness
 LEDS <1..128>             number of LEDs
 SPEED|HUE|SAT <v> [fx]    parameter of the current or the given effect
+FADE <1..255> [fx]        afterglow length of Glitter / Twinkle (128 = normal; script constant GLOW)
 PAL <0..7> <RRGGBB>       palette colour
 CURRLIMIT <mA>            current limit (0 = off)
 LAMP <0..10>              lamp off / step 1..N
 LAMP COUNT <1..10>        number of lamp steps
+LAMP FADE <0..100>        fade time between lamp states in 0.1 s (default 10 = 1 s)
 LAMP STEP <n> COLOR <RRGGBB> [%] | TEMP <K> [%] | FX <0..8> [%] | PCT <%>   define step n: colour / white temperature / effect + brightness
 SLEEP [minutes]           sleep timer (SLEEP 0 cancels)
 SAFE <0|1>                safe mode
@@ -102,7 +104,7 @@ Example: `MODE 7`, `PAL 0 FF0000`, `PAL 1 0000FF`, `SPEED 200`, `SAVE`.
 ## Your own effects (scripts) and AI
 
 The MCU contains a small scripting language. The script body runs once per frame and has variables `a..z`,
-memory `M[0..127]`, constants (`DT`, `T`, `N`, `SPEED`, `HUE`, `SAT`) and drawing commands (`PIXH`, `ADDH`, `FADE`, ...).
+memory `M[0..127]`, constants (`DT`, `T`, `N`, `SPEED`, `HUE`, `SAT`, `GLOW`) and drawing commands (`PIXH`, `ADDH`, `FADE`, ...).
 
 1. Send `HELP AI` to the MCU (or use [docs/ai_guide_full.txt](docs/ai_guide_full.txt), or the GUI's **AI helper** tab)
    and paste the result into an AI chat.
@@ -119,16 +121,16 @@ The advanced guide for AIs is [tools/ai_advanced_guide.txt](tools/ai_advanced_gu
 
 `tools/ws2812_gui.py` (Windows: double-click `tools/start_gui.bat`; needs Python and `pip install pyserial`).
 
-- **Control** - effect, speed / hue / saturation per effect, brightness, LED count, current limit, sleep timer,
+- **Control** - effect, speed / hue / saturation (with a colour picker) / fade per effect, brightness, LED count, current limit, sleep timer,
   safe mode, palette editor, save to the MCU memory, factory defaults, live strip preview.
-- **Lamp** - number of steps (1–10); every step is a colour (picker or white temperature slider) with its own brightness, or an
+- **Lamp** - fade time (0–10 s), number of steps (1–10); every step is a colour (picker or white temperature slider) with its own brightness, or an
   effect with its brightness; buttons to show a step; presets for the temperature of all colour steps.
 - **Script** - editor with syntax highlighting and line numbers, examples, upload (F5); `ERR line N` is highlighted in the editor.
 - **AI helper** - builds the prompt (basic guide from the MCU + advanced guide + tested examples + strip details,
   optionally the current script and the last error) and copies it; paste the AI reply back and the GUI extracts the code.
 - **Files & memory** - read settings from the MCU, save / load a project (`.json` with settings and script), export as commands.
   Every uploaded script is kept in `~/.ws2812_gui/scripts` (the MCU stores no source text).
-- **Adalight / OpenRGB** - instructions and a test; **Console** - raw communication; **About** - version, author, license.
+- **Adalight / OpenRGB** - instructions, a rainbow test and a **speed test** (each baud rate 115200 … 1 000 000 for 5 s, paced like a serial line; recommends the highest rate without errors); **Console** - raw communication; **About** - version, author, license.
 
 The language (English / Czech) is switched at the top right and remembered. Self-test against a device:
 `python tools/ws2812_gui.py --selftest COM4`. Export the full AI guide: `--export-ai-guide FILE`.
