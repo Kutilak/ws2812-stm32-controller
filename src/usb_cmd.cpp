@@ -49,6 +49,7 @@ static void printStatus() {
   else HOST.printf("CURRLIMIT=%u mA\n", g.curLimit * 100);
   HOST.printf("CURRENT=%u mA (estimate)%s\n", ws_estimated_mA(), ws_limiting() ? " LIMITING" : "");
   HOST.printf("SAFE=%u\n", g_safeMode ? 1 : 0);
+  HOST.printf("LAMP=%u\n", lamp_level());
   uint32_t sl = sleep_timer_remaining_s();
   if (sl) HOST.printf("SLEEP=%um%02us\n", (unsigned)(sl / 60), (unsigned)(sl % 60)); else HOST.println("SLEEP=off");
   HOST.printf("ADALIGHT=%s active=%u frames=%u\n", adaEnabled ? "on" : "off", usb_adalight_active() ? 1 : 0, (unsigned)adaFrames);
@@ -133,6 +134,7 @@ static void printHelp() {
     "  ADALIGHT <0|1>            accept Adalight frames (OpenRGB, Hyperion); default 1. After a frame\n"
     "                            Adalight overrides effects; 30 s without frames = effect again.\n"
     "                            Frame: 'Ada' hi lo (hi^lo^0x55) then RGB*(((hi<<8)|lo)+1); brightness 255 (limit applies)\n"
+    "  LAMP <0..3>               warm-white lamp: 0 off, 1 = 5 %, 2 = 20 %, 3 = 70 % (1 s fades); button on PB11\n"
     "  REBOOT                    restart the MCU\n"
     "  PIXELS                    current LED colours (RRGGBB, without brightness) - for debugging\n"
     "\n"
@@ -154,39 +156,13 @@ static void printHelp() {
   }
   out(
     "\n"
-    "SAFE MODE (when a wrong current limit / script lights the strip up)\n"
-    "  Hold the MODE button (PB12) at start-up / reset (or when connecting power). The strip stays\n"
-    "  dark, only the FIRST LED blinks red (dim). Buttons are disabled, USB works:\n"
-    "  fix the settings (CURRLIMIT, BRIGHT, LEDS, PROG CLEAR, RESET ...), SAVE and REBOOT\n"
-    "  (or SAFE 0 to return at once). Changes are saved as usual in safe mode.\n"
+    "NOTES\n"
+    "  - Settings are saved to flash 10 s after the last change (or with SAVE); the script is stored by PROG END.\n"
+    "  - Safe mode (strip dark, first LED blinks red): hold MODE at start-up, fix the settings, SAVE, REBOOT.\n"
+    "  - Buttons: MODE PB12 (next effect / hold: on-off), BRIGHT PB13 (brightness / hold: sleep timer),\n"
+    "    SPEED PB14, COLOR PB15 (hue / hold: save), LAMP PB11 (off - 5 % - 20 % - 70 %; hold: off, from off 70 %).\n"
     "\n"
-    "SAVING\n"
-    "  - Changes take effect immediately (RAM only).\n"
-    "  - After 10 s without any settings change (USB or buttons) the current state\n"
-    "    (active effect + parameters of all effects + brightness + palette + LED count)\n"
-    "    is saved to flash automatically and used at the next start-up.\n"
-    "  - Saving can be forced with SAVE or a long press of the COLOR button.\n"
-    "  - The script is stored separately (PROG END / PROG DEMO).\n"
-    "\n"
-    "BUTTONS\n"
-    "  MODE (PB12)   short: next effect, long: on/off\n"
-    "  BRIGHT (PB13) short: brightness (cycles), long: sleep timer on/cancel\n"
-    "  SPEED (PB14)  cycles the speed of the current effect\n"
-    "  COLOR (PB15)  short: hue +32, long: save\n"
-    "\n"
-    "EXAMPLE SESSION (-> sent by the PC, <- answered by the MCU)\n"
-    "  -> MODE 7\n"
-    "  <- OK\n"
-    "  -> PAL 0 FF0000\n"
-    "  <- OK\n"
-    "  -> SPEED 300\n"
-    "  <- ERR value\n"
-    "\n"
-    "PYTHON (pyserial)\n"
-    "  s = serial.Serial('COM4', 115200, timeout=1)\n"
-    "  s.write(b'\\n'); time.sleep(0.2); s.reset_input_buffer()\n"
-    "  s.write(b'MODE 5\\n'); print(s.readline())   # b'OK\\r\\n'\n"
-    "  Ready-made client: tools/ws2812_ctl.py, GUI: tools/ws2812_gui.py\n"
+    "More: README, tools/ws2812_ctl.py (command line), tools/ws2812_gui.py (GUI)\n"
     "\n"
     FW_NAME " v" FW_VERSION " - (c) 2026 " FW_AUTHOR ", " FW_URL "\n");
 }
@@ -327,7 +303,7 @@ static bool adaFeed(uint8_t ch, uint32_t now) {
 
 static void printPixels() {
   char b[16];
-  const Rgb* src = usb_adalight_active() ? adaShow : g_px;
+  const Rgb* src = usb_adalight_active() ? adaShow : g_mix;
   HOST.print("PIXELS");
   for (uint16_t i = 0; i < g.numLeds; i++) {
     snprintf(b, sizeof b, " %02X%02X%02X", src[i].r, src[i].g, src[i].b);
@@ -464,6 +440,10 @@ static void handle(char* cmd, void (*onSaved)()) {
     if (!parseInt(tok[1], 0, 1, v)) { HOST.println("ERR adalight 0|1"); return; }
     adaEnabled = v;
     if (!v) adaFrames = 0;
+  }
+  else if (!strcmp(c, "LAMP")) {
+    if (!parseInt(tok[1], 0, 3, v)) { HOST.println("ERR lamp 0..3"); return; }
+    lamp_set((uint8_t)v);
   }
   else if (!strcmp(c, "SLEEP")) {
     long minutes = SLEEP_DEFAULT_MIN;

@@ -2,7 +2,7 @@
 # WS2812 STM32 Controller - command line client
 # Copyright (c) 2026 Tomáš Stránský - https://github.com/Kutilak/ws2812-stm32-controller
 # SPDX-License-Identifier: MIT (with attribution requirement, see LICENSE)
-"""WS2812 STM32 Controller v1.0.0 - command line client (USB CDC).
+"""WS2812 STM32 Controller v1.1.0 - command line client (USB CDC).
 
   pip install pyserial
   python ws2812_ctl.py COM5 GET

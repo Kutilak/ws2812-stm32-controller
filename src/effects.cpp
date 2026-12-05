@@ -25,6 +25,7 @@ void fx_set_mode(uint8_t mode) {
   memset(tw, 0, sizeof(tw));
   memset(twUp, 0, sizeof(twUp));
   script_reset();
+  lamp_exit();
 }
 
 Rgb hsv2rgb(uint8_t h, uint8_t s, uint8_t v) {

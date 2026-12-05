@@ -5,7 +5,7 @@
 #pragma once
 #include "config.h"
 
-enum ButtonId { BTN_MODE, BTN_BRIGHT, BTN_SPEED, BTN_COLOR, BTN_COUNT };
+enum ButtonId { BTN_MODE, BTN_BRIGHT, BTN_SPEED, BTN_COLOR, BTN_LAMP, BTN_COUNT };
 enum ButtonEvent { EV_NONE, EV_SHORT, EV_LONG };
 
 void buttons_init();

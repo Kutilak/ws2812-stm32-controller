@@ -1,4 +1,4 @@
-# WS2812 STM32 Controller v1.0.0
+# WS2812 STM32 Controller v1.1.0
 
 *[Česky](README.cs.md) · English*
 
@@ -18,7 +18,8 @@ Author: **Tomáš Stránský** – https://github.com/Kutilak/ws2812-stm32-contr
 - **AI helper:** a ready-made guide + prompt builder so any AI chat can write effects for you
 - **GUI** (Windows/Python): control, live preview, script editor, files & backup, Adalight test; English / Czech
 - **Adalight** USB mode (OpenRGB, Hyperion, ...)
-- Software **current limiter**, **sleep timer**, **safe mode** (hold a button at start-up)
+- **Lamp** button (warm white 5 / 20 / 70 %, 1 s fades), software **current limiter**, **sleep timer**,
+  **safe mode** (hold a button at start-up)
 
 ## Download
 
@@ -36,6 +37,7 @@ file is not code-signed: *More info → Run anyway*). On other systems run it fr
 | BRIGHT button | PB13 → GND | short: brightness 8/32/64/128/255, long: sleep timer on/cancel |
 | SPEED button | PB14 → GND | cycles the speed of the current effect |
 | COLOR button | PB15 → GND | short: hue +32, long: **save to flash** (green flash) |
+| LAMP button | PB11 → GND | warm-white lamp: short: off → 5 % → 20 % → 70 % → off, long: off (from off: 70 %) |
 | USB | PA11/PA12 | some Blue Pill boards have a wrong pull-up R10 (1.5 kΩ → 1.8 kΩ) |
 
 Power the strip from its own 5 V supply (about 60 mA per LED at full white) and connect the grounds.
@@ -133,6 +135,21 @@ Once a frame arrives the picture from the PC overrides the effects (brightness 2
 30 s without frames = back to the effect. `ADALIGHT 0|1` disables / enables reception.
 In OpenRGB add an Adalight device (the MCU's COM port, LED count = the MCU's LED count); the GUI must be
 disconnected because only one program can use the port. Verified with a custom frame sender, not with a real OpenRGB.
+
+## Lamp
+
+A fifth button (PB11 → GND) turns the strip into a warm-white lamp. Every change of state is a 1 s fade.
+
+| Action | Result |
+|---|---|
+| short press, strip off | 5 % |
+| short press at 5 % | 20 % |
+| short press at 20 % | 70 % |
+| short press at 70 % | off |
+| hold, any lit state (also an effect) | off |
+| hold, strip off | 70 % |
+
+A short press while an effect is running switches to the lamp at 5 %; selecting an effect (MODE button or `MODE n`) leaves the lamp. Over USB: `LAMP 0..3`. The colour is `LAMP_R/G/B` in `src/config.h`. At 70 % the strip draws a lot of current (about 25 mA per LED), so the default `CURRLIMIT 2000` dims a 120-LED strip - raise it if your supply allows.
 
 ## Current limiter
 

@@ -7,7 +7,7 @@
 
 // ---------- Version / identity ----------
 #define FW_NAME     "WS2812 STM32 Controller"
-#define FW_VERSION  "1.0.0"
+#define FW_VERSION  "1.1.0"
 #define FW_AUTHOR   "Tomas Stransky"
 #define FW_URL      "https://github.com/Kutilak/ws2812-stm32-controller"
 
@@ -18,6 +18,7 @@
 #define BTN_BRIGHT_PIN  PB13   // short: brightness (cycles), long: sleep timer on/off
 #define BTN_SPEED_PIN   PB14   // short: speed (cycles)
 #define BTN_COLOR_PIN   PB15   // short: hue +32, long: SAVE to flash
+#define BTN_LAMP_PIN    PB11   // lamp: short: off > 5% > 20% > 70% > off, long: off (from off: 70%)
 // Buttons switch to GND (internal pull-up).
 #define STATUS_LED_PIN  PC13   // Blue Pill LED (active low)
 
@@ -47,6 +48,14 @@ extern bool g_safeMode;   // safe mode (main.cpp)
 #define SLEEP_DEFAULT_MIN 30
 void     sleep_timer_set(uint16_t minutes);   // 0 = cancel
 uint32_t sleep_timer_remaining_s();           // 0 = inactive
+
+// Lamp (5th button): warm white, 1 s cross-fade between all states.
+#define LAMP_R 255
+#define LAMP_G 140
+#define LAMP_B 45
+void    lamp_set(uint8_t level);   // 0 = off, 1..3 = 5 % / 20 % / 70 %
+void    lamp_exit();               // leave the lamp (an effect is selected)
+uint8_t lamp_level();              // 0 = lamp not active
 
 struct EffectCfg {
   uint8_t speed;   // 1..255

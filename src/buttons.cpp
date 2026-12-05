@@ -4,7 +4,7 @@
 #include <Arduino.h>
 #include "buttons.h"
 
-static const uint32_t PINS[BTN_COUNT] = { BTN_MODE_PIN, BTN_BRIGHT_PIN, BTN_SPEED_PIN, BTN_COLOR_PIN };
+static const uint32_t PINS[BTN_COUNT] = { BTN_MODE_PIN, BTN_BRIGHT_PIN, BTN_SPEED_PIN, BTN_COLOR_PIN, BTN_LAMP_PIN };
 
 struct BtnState {
   bool stable;          // debounced: true = pressed

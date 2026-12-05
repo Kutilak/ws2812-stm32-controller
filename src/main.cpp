@@ -4,7 +4,7 @@
 // WS2812 controller for the STM32F103 (Blue Pill)
 //  - effects are built into the MCU (effects.cpp)
 //  - parameters are changed over USB (virtual COM port, text commands, see usb_cmd.cpp)
-//  - controlled with buttons on PB12..PB15
+//  - controlled with buttons on PB11..PB15 (PB11 = lamp)
 #include <Arduino.h>
 #include <string.h>
 #include <stddef.h>
@@ -55,6 +55,39 @@ uint32_t sleep_timer_remaining_s() {
   return d > 0 ? (uint32_t)d / 1000 : 0;
 }
 
+// ---- Lamp (5th button) and fades ----
+// The strip output is a mix of the effect layer and the warm-white lamp layer. Every change of the
+// target (effect <-> lamp level <-> off) is a linear cross-fade of FADE_MS.
+#define FADE_MS 1000
+static bool    lampActive = false;
+static uint8_t lampLevel = 0;                              // 1..3 while active
+static const uint8_t LAMP_VALUE[4] = { 0, 13, 51, 179 };   // 0 / 5 % / 20 % / 70 % of 255
+static uint8_t  curE = 0, curL = 0;                        // current weights: effect, lamp
+static uint8_t  fromE = 0, fromL = 0, toE = 0, toL = 0;    // fade start / target
+static uint32_t fadeT0 = 0;
+Rgb g_mix[MAX_LEDS];
+static Rgb* const mix = g_mix;
+
+void lamp_set(uint8_t level) {
+  lampActive = level > 0;
+  lampLevel = level > 3 ? 3 : level;
+  g.power = level > 0 ? 1 : 0;
+}
+void lamp_exit() { lampActive = false; }
+uint8_t lamp_level() { return (lampActive && g.power) ? lampLevel : 0; }
+
+static void updateFade(uint32_t now) {
+  const uint8_t tE = (g.power && !lampActive) ? 255 : 0;
+  const uint8_t tL = (g.power && lampActive) ? LAMP_VALUE[lampLevel] : 0;
+  if (tE != toE || tL != toL) {                            // new target: fade from the current state
+    fromE = curE; fromL = curL; toE = tE; toL = tL; fadeT0 = now;
+  }
+  uint32_t t = now - fadeT0;
+  if (t > FADE_MS) t = FADE_MS;
+  curE = fromE + ((int32_t)toE - fromE) * (int32_t)t / FADE_MS;
+  curL = fromL + ((int32_t)toL - fromL) * (int32_t)t / FADE_MS;
+}
+
 // Autosave: after AUTOSAVE_MS without a settings change the state is saved to flash
 // (the active effect and its parameters are then used at start-up).
 #define AUTOSAVE_MS   10000
@@ -100,7 +133,7 @@ static void handleButtons(uint32_t now) {
         g.power = 1;
         fx_set_mode((g.mode + 1) % FX_COUNT);
       }
-      else g.power = !g.power;
+      else { g.power = !g.power; lamp_exit(); }
       break;
     case BTN_BRIGHT:
       if (ev == EV_SHORT) g.brightness = nextStep(BRIGHT_STEPS, sizeof(BRIGHT_STEPS), g.brightness);
@@ -112,6 +145,15 @@ static void handleButtons(uint32_t now) {
     case BTN_COLOR:
       if (ev == EV_SHORT) g.fx[g.mode].hue += 32;
       else { if (settings_save()) onSaved(); else flash({255, 0, 0}, 400); }
+      break;
+    case BTN_LAMP:
+      if (ev == EV_SHORT) {                                // off > 5 % > 20 % > 70 % > off
+        if (!g.power) lamp_set(1);
+        else if (lampActive) lamp_set(lampLevel >= 3 ? 0 : lampLevel + 1);
+        else lamp_set(1);                                  // an effect is running: switch to the lamp
+      } else {
+        lamp_set(g.power ? 0 : 3);                         // hold: off; from off: 70 %
+      }
       break;
     default: break;
   }
@@ -159,6 +201,7 @@ void loop() {
     uint32_t dt = now - lastFrame;
     lastFrame = now;
     uint16_t n = g.numLeds;
+    updateFade(now);
 
     if (g_safeMode) {
       // Dark, the first LED blinks red (2 Hz), dim: ~3 mA
@@ -169,20 +212,29 @@ void loop() {
     } else if (now < feedbackUntil) {
       for (uint16_t i = 0; i < n; i++) px[i] = feedbackColor;
       ws_show(px, n, 64);
-    } else if (!g.power) {
+    } else if (!g.power && curE == 0 && curL == 0) {
       memset(px, 0, sizeof(g_px));
+      memset(g_mix, 0, sizeof(g_mix));
       ws_show(px, n, 0);
-    } else if (usb_adalight_active()) {
+    } else if (g.power && usb_adalight_active()) {
       // Adalight (OpenRGB...): show the last received frame, brightness 255, current limit applies
       ws_set_current_limit(g.curLimit == 255 ? 0 : g.curLimit * 100);
       ws_show(usb_adalight_pixels(), n, 255);
     } else {
-      fx_render(px, n, dt);
+      if (curE) fx_render(px, n, dt);
       ws_set_current_limit(g.curLimit == 255 ? 0 : g.curLimit * 100);
-      Rgb keep = px[0];                                    // indication only on the output, not in the effect buffer
-      if ((int32_t)(now - indUntil) < 0) px[0] = ((now / 250) & 1) ? indColor : Rgb{ 0, 0, 0 };
-      ws_show(px, n, g.brightness);
-      px[0] = keep;
+      // output = effect * (fade weight * global brightness) + warm white lamp * lamp weight
+      const uint32_t eS = (uint32_t)curE * g.brightness / 255;
+      const uint32_t lr = (uint32_t)LAMP_R * curL / 255, lg = (uint32_t)LAMP_G * curL / 255, lb = (uint32_t)LAMP_B * curL / 255;
+      for (uint16_t i = 0; i < n; i++) {
+        uint32_t rr = px[i].r * eS / 255 + lr, gg = px[i].g * eS / 255 + lg, bb = px[i].b * eS / 255 + lb;
+        mix[i] = { (uint8_t)(rr > 255 ? 255 : rr), (uint8_t)(gg > 255 ? 255 : gg), (uint8_t)(bb > 255 ? 255 : bb) };
+      }
+      if ((int32_t)(now - indUntil) < 0) {                 // indication only on the output, not in the effect buffer
+        const uint32_t b = g.brightness;
+        mix[0] = ((now / 250) & 1) ? Rgb{ (uint8_t)(indColor.r * b / 255), (uint8_t)(indColor.g * b / 255), (uint8_t)(indColor.b * b / 255) } : Rgb{ 0, 0, 0 };
+      }
+      ws_show(mix, n, 255);
     }
     digitalWrite(STATUS_LED_PIN, (now / 500) & 1);   // heartbeat
   }

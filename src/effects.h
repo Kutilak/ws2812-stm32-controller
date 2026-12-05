@@ -7,6 +7,7 @@
 #include "settings.h"
 
 extern const char* const FX_NAMES[FX_COUNT];
+extern Rgb g_mix[MAX_LEDS];                             // final output (effect + lamp, PIXELS command)
 extern Rgb g_px[MAX_LEDS];                              // current frame (for debugging, PIXELS command)
 
 void fx_set_mode(uint8_t mode);                         // change effect (resets its state)

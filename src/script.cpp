@@ -442,8 +442,14 @@ static uint16_t sumBytes(const uint8_t* b, size_t n) {
   return s;
 }
 
+// The firmware image must end below the script pages, otherwise saving would erase firmware code.
+extern "C" { extern uint32_t _sidata, _sdata, _edata; }
+static bool codeFits() {
+  return ((uint32_t)&_sidata + ((uint32_t)&_edata - (uint32_t)&_sdata)) <= SCRIPT_ADDR;
+}
+
 bool script_save() {
-  if (!loaded) return false;
+  if (!loaded || !codeFits()) return false;
   const uint8_t* raw = (const uint8_t*)code;
   size_t opBytes = (size_t)nOps * sizeof(Op);
   uint16_t hdr[4] = { SCRIPT_MAGIC, nOps, sumBytes(raw, opBytes), 0xFFFF };
@@ -483,6 +489,7 @@ bool script_load() {
 }
 
 void script_erase() {
+  if (!codeFits()) return;
   HAL_FLASH_Unlock();
   FLASH_EraseInitTypeDef er = { FLASH_TYPEERASE_PAGES, FLASH_BANK_1, SCRIPT_ADDR, 2 };
   uint32_t pageErr = 0;

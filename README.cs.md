@@ -1,4 +1,4 @@
-# WS2812 STM32 Controller v1.0.0
+# WS2812 STM32 Controller v1.1.0
 
 *Česky · [English](README.md)*
 
@@ -24,6 +24,7 @@ není podepsaný: *Další informace → Přesto spustit*). Na jiných systémec
 | Tlačítko BRIGHT | PB13 → GND | cyklicky jas 8/32/64/128/255 |
 | Tlačítko SPEED | PB14 → GND | cyklicky rychlost aktuálního efektu |
 | Tlačítko COLOR | PB15 → GND | krátce: odstín +32, dlouze: **uložit do flash** (zelený záblesk) |
+| Tlačítko LAMP | PB11 → GND | lampička (teplá bílá): krátce: zhasnuto → 5 % → 20 % → 70 % → zhasnuto, dlouze: zhasnout (ze zhasnutého: 70 %) |
 | USB | PA11/PA12 | pozor: některé Blue Pill mají špatný pull-up R10 (1,5 kΩ → 1,8 kΩ) |
 
 Pásek napájej z vlastního zdroje 5 V (cca 60 mA na LED při plné bílé).
@@ -102,6 +103,21 @@ Příkazy: `PROG BEGIN/END/ABORT/RUN/STATUS/CLEAR`, `PROG DEMO [FIREWORKS|WAVES]
 Výchozí skript je **ohňostroj** (pomalá raketa s gravitací, částice výbuchu odlétají na obě strany různou rychlostí, mají odpor vzduchu; jednobarevné, vícebarevné,
 dvoubarevné a duhové výbuchy, různé barvy rakety). Rychlost se mění `SPEED`.
 Limity: 500 instrukcí, 20 000 kroků na snímek (nekonečná smyčka MCU nezablokuje), `MAX_LEDS` je 128.
+
+## Lampička
+
+Páté tlačítko (PB11 → GND) udělá z pásku lampičku s teplou bílou. Každá změna stavu je 1s plynulý přechod.
+
+| Akce | Výsledek |
+|---|---|
+| krátký stisk, zhasnuto | 5 % |
+| krátký stisk při 5 % | 20 % |
+| krátký stisk při 20 % | 70 % |
+| krátký stisk při 70 % | zhasnout |
+| podržení z libovolného svítícího stavu (i efektu) | zhasnout |
+| podržení ze zhasnutého stavu | 70 % |
+
+Krátký stisk během efektu přepne na lampičku na 5 %; zvolení efektu (tlačítko MODE nebo `MODE n`) lampičku opustí. Přes USB: `LAMP 0..3`. Barva je `LAMP_R/G/B` v `src/config.h`. Při 70 % pásek odebírá hodně proudu (asi 25 mA na LED), výchozí `CURRLIMIT 2000` proto 120 LED ztlumí – zvyš ho, pokud to zdroj dovolí.
 
 ## Proudový limit
 

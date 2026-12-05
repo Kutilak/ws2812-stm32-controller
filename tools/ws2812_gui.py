@@ -53,7 +53,7 @@ LICENSE_FILE = ROOT / "LICENSE"
 MAX_LEDS = 128
 
 APP_NAME = "WS2812 STM32 Controller"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 APP_AUTHOR = "Tomáš Stránský"
 APP_URL = "https://github.com/Kutilak/ws2812-stm32-controller"
 ATTRIBUTION = "Based on %s by %s - %s" % (APP_NAME, APP_AUTHOR, APP_URL)
@@ -237,6 +237,9 @@ def parse_get(lines):
         if r:
             m["current"] = int(r.group(1))
             m["limiting"] = "LIMITING" in l
+        r = re.match(r"LAMP=(\d)", l)
+        if r:
+            m["lamp"] = int(r.group(1))
         r = re.match(r"SAFE=(\d+)", l)
         if r:
             m["safe"] = int(r.group(1))
@@ -650,6 +653,12 @@ class App(tk.Tk):
         ttk.Spinbox(row2, from_=1, to=1440, width=5, textvariable=self.sleep_var).pack(side="left", padx=4)
         ttk.Button(row2, text=_("Spustit"), command=lambda: self.send("SLEEP " + self._int(self.sleep_var, 30))).pack(side="left")
         ttk.Button(row2, text=_("Zrušit"), command=lambda: self.send("SLEEP 0")).pack(side="left", padx=4)
+        row3 = ttk.Frame(com)
+        row3.pack(fill="x", padx=8, pady=3)
+        ttk.Label(row3, text=_("Lampa:")).pack(side="left")
+        for lvl, label in ((0, _("Vyp")), (1, "5 %"), (2, "20 %"), (3, "70 %")):
+            ttk.Button(row3, text=label, width=6, command=lambda l=lvl: self.send("LAMP %d" % l)).pack(side="left", padx=3)
+        ttk.Label(row3, text=_("(teplá bílá, plynulý přechod 1 s; hardwarové tlačítko PB11)")).pack(side="left", padx=8)
         self.readout_var = tk.StringVar(value="")
         ttk.Label(com, textvariable=self.readout_var).pack(anchor="w", padx=8, pady=(2, 6))
 
@@ -1481,6 +1490,15 @@ def run_selftest(port):
     app.send("ADALIGHT 0")
     app.send("ADALIGHT 1")
 
+    # lampicka
+    app.send("LAMP 2")
+    app.refresh()
+    check("lampa 20 %", app.model.get("lamp") == 2, app.model.get("lamp"))
+    app.send("LAMP 0")
+    app.refresh()
+    check("lampa vypnuta", app.model.get("lamp") == 0 and app.model.get("power") == 0, "%s/%s" % (app.model.get("lamp"), app.model.get("power")))
+    app.send("POWER 1")
+
     # obnova puvodniho stavu
     app.apply_settings({"leds": m0["leds"], "bright": m0["bright"], "curlimit": m0["curlimit"],
                         "fx": {str(i): v for i, v in m0["fx"].items()}, "pal": m0["pal"], "mode": m0["mode"]})
@@ -1499,7 +1517,7 @@ def run_selftest(port):
     check("script kept after language change", app.script_text().strip() == before.strip())
     check("connection kept after language change", app.link.connected)
     app.refresh()
-    check("about tab shows the firmware version", "1.0.0" in app.fw_var.get(), app.fw_var.get())
+    check("about tab shows the firmware version", APP_VERSION in app.fw_var.get(), app.fw_var.get())
     check("about tab exists", app.nb.tab(app.tab_about, "text") == "About", app.nb.tab(app.tab_about, "text"))
     app.change_language(old_lang)
     app.on_close()

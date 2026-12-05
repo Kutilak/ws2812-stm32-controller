@@ -201,6 +201,9 @@ EN = {
     "Použité komponenty: Python + tkinter, pyserial (GUI); PlatformIO, STM32duino / Arduino core pro STM32 (firmware).":
         "Components used: Python + tkinter, pyserial (GUI); PlatformIO, STM32duino / Arduino core for STM32 (firmware).",
     "Zkopírováno: ": "Copied: ",
+    "Lampa:": "Lamp:",
+    "Vyp": "Off",
+    "(teplá bílá, plynulý přechod 1 s; hardwarové tlačítko PB11)": "(warm white, 1 s fades; hardware button on PB11)",
 }
 
 LANGUAGES = {
