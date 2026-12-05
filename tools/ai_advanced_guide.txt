@@ -1,0 +1,172 @@
+=== ADVANCED GUIDE: writing high-quality LED effect scripts (read together with the basic guide) ===
+
+The basic guide defines the language. This guide tells you HOW to write good effects in it: how to
+structure state, how to do physics in integers, how to stay inside the instruction budget, what
+mistakes to avoid and how to debug with the user. Every example below was compiled and run on the
+real controller (120 LED strip) unless marked "fragment".
+
+
+--- 1. THINK IN FRAMES, STATE AND UNITS ---------------------------------------------------------
+
+* The script body is ONE FRAME STEP, run ~60 times per second. Everything that must survive between
+  frames lives in variables a..z or in M[0..127]. All of it starts at 0 (first frame: INIT == 1).
+* Start every script with a comment header that documents the M[] layout and the units. You (and
+  the user, when they paste an error back) will need it:
+      ; M[0] = position (1/256 LED), M[1] = direction, M[2..9] = particle table ...
+* Time: never count frames. Use  d = MIN(DT, 50) * SPEED / 128  (milliseconds of "effect time",
+  SPEED 128 = normal, the user can change SPEED live). MIN(DT, 50) protects against a huge first frame.
+* Fixed point. Positions and speeds are integers with a scale factor:
+      position  = LED * 256            (so 10 LEDs = 2560)   -> sub-LED precision
+      speed     = (position units) per second
+      move      : M[0] = M[0] + M[1] * d / 1000
+  Make speeds relative to the strip length so the effect looks the same on 10 or 120 LEDs:
+      M[1] = N * 256 * 40 / 100        ; 0.4 strip lengths per second
+  Use finer units (LED * 4096) for slow things, otherwise  v * d / 1000  rounds to 0
+  (v < 1000/d ~ 62 units/s disappears). Fireworks particles use 1/4096 for exactly this reason.
+* Integers are 32 bit. Check the largest intermediate product (<= ~2 000 000 000). Typical safe
+  forms:  a * d / 1000  (a up to 40 000 000),  N * 256 * k / 100.  Divide early if in doubt.
+* Literal constants are limited to 32767. Write 40000 as 200 * 200, or restructure.
+* Smooth drawing (anti-aliased dot at sub-LED position pos):
+      i = pos >> 8
+      f = pos & 255
+      ADDH i, h, s, 255 - f
+      ADDH i + 1, h, s, f
+  (>> is an arithmetic shift, so negative positions floor correctly; indices outside 0..N-1
+  are ignored - no bounds checks needed.)
+
+
+--- 2. COLOUR AND BRIGHTNESS ---------------------------------------------------------------------
+
+* PIXH/ADDH take HSV with every component 0..255; hue wraps modulo 256 (0 red, 43 yellow, 85 green,
+  128 cyan, 170 blue, 213 magenta). Use HUE and SAT (the user's knobs) for the main colour so the
+  effect is recolourable; use fixed numbers only for deliberate accents (white sparks: sat 0).
+* Perceived brightness is not linear. Fade-ins/outs look better with v = u * u / 255 (gamma 2).
+* ADD/ADDH saturate per RGB channel, so overlapping bright coloured particles drift to white.
+  With many particles lower their brightness or reduce their number on short strips.
+* The controller applies a global brightness AND a current limiter after your script. Do not
+  scale colours for power reasons; just describe the look. Avoid constant full-white fills.
+* Trails: FADE once per frame at the start (FADE MAX(0, 256 - d * k / 4), larger k = shorter trail),
+  then draw the head. Because the pixel buffer persists, no per-pixel history is needed.
+* Full redraw effects (waves, gradients) do not need FADE; they overwrite every pixel with PIXH.
+
+
+--- 3. INSTRUCTION BUDGET (max 500 compiled instructions, 20 000 executed per frame) --------------
+
+Measured sizes: breathe 49, aurora 54, comet 80, rain 98, meteors 122, fireworks 424.
+* A compare/arithmetic with a constant is one instruction (x + 1, x * 7, x / 1000, x >> 8,
+  x == 0 ...). A variable operand costs one more load. M[expr] costs the expression + 1.
+* Cache repeated sub-expressions in a variable:  s = k * 4  then M[s], M[s + 1], M[s + 2]...
+* Use loops over table rows instead of copy-pasted blocks; keep per-object data in M[] tables
+  with a fixed stride (stride 2..7). Document: "M[s]=pos, M[s+1]=vel, ...".
+* A FOR loop over 120 LEDs with ~20 instructions inside costs 2400 executed instructions per
+  frame - fine. A nested 120x120 loop would blow the 20 000 step limit (frame is aborted and
+  PROG STATUS reports "step limit exceeded").
+* If a script does not fit: drop variety first (fewer burst types), then precision, never the
+  frame-rate independence.
+
+
+--- 4. PATTERNS ----------------------------------------------------------------------------------
+
+(a) Random events with a rate:   IF RAND(1000) < d   -> on average d/1000 events per frame
+    (d ~ 16: about once per 60 frames). Rate per LED: per-LED chance of RAND(10000) < k.
+
+(b) Object pool with a life value (particles, sparks, raindrops). An object is alive when its
+    life/active field > 0. Spawn into a ring slot, no search loop needed:
+        s = BASE + (w % COUNT) * STRIDE
+        w = w + 1
+        M[s] = ... M[s + 3] = 255 * 256        ; life, x256 for smooth fading
+    Update loop:
+        FOR p = 0 TO COUNT - 1
+          s = BASE + p * STRIDE
+          IF M[s + 3] > 0
+            ... move, M[s + 3] = M[s + 3] - decay * d * 256 / 1000
+            IF M[s + 3] > 0
+              ... draw with brightness (M[s + 3] >> 8)
+            END
+          END
+        END
+    (the second IF avoids drawing a particle that died this frame)
+
+(c) State machine:  M[0] = state (0 wait, 1 fly, 2 explode ...).  IF M[0] == 0 ... ELSE ... END.
+    Timers: M[5] = M[5] - d; IF M[5] <= 0 -> next state.
+
+(d) Physics with drag and gravity (per frame, d in ms, v in units/s):
+        pos = pos + v * d / 1000
+        v   = v - v * d * drag10 / 10000 - g * d / 1000        ; drag10 = drag in 1/10 per second
+    Rocket that must stop at a chosen height h in time t ms (no sqrt needed):
+        v0 = 2 * h * 1000 / t      g = v0 * 1000 / t
+    Slow motion of a whole subsystem: divide ALL of its time-dependent terms by the same factor
+    (position, drag, gravity, fade) - the fireworks explosion runs 4x slower this way.
+
+(e) Smooth periodic motion: keep a phase that wraps, do not use T directly for long running
+    effects (T * SPEED can overflow after hours):
+        M[0] = (M[0] + d) % 6400          ; period 6400 ms
+        x = M[0] * 256 / 6400             ; 0..255
+        w = SIN(x)                        ; -256..256, one period per 256
+    Waves along the strip:  SIN(phase + i * 512 / N)  (two periods over the strip).
+    Triangle wave:  x < 128 ? x*2 : (255-x)*2   written as  IF x < 128  y = x * 2 ELSE y = 510 - x * 2 END
+
+(f) Mirror / symmetric effects: draw at i and N - 1 - i (or compute pos and N*256 - pos).
+
+(g) Colour tables: fill M[] in the INIT frame, e.g. a 4 colour palette of hues:
+        IF INIT
+          M[0] = 0
+          M[1] = 40
+          M[2] = 160
+          M[3] = 200
+        END
+    then h = M[k % 4]; blend between neighbours with integer lerp: a + (b - a) * f / 256.
+
+(h) Respect the user's knobs: SPEED (time), HUE/SAT (main colour). Mention in your reply which
+    knobs the effect uses.
+
+(i) No BREAK exists. Use a flag variable:  z = 0 ... IF z == 0 ... END, or restructure with WHILE
+    and a condition that includes the flag.
+
+(j) "Scenes" that change over time (e.g. 20 s day/night): keep a timer in M[], switch a state
+    variable, and interpolate parameters instead of switching abruptly.
+
+
+--- 5. COMMON MISTAKES (check your script against this list before answering) -----------------------
+
+ 1. Assignment uses a single "=", comparison uses "==". "IF x = 1" is an error.
+ 2. Variables are single LOWERCASE letters a..z. UPPERCASE names are constants (N T DT INIT SPEED
+    HUE SAT) or the array M. "x1", "pos", "speed" are NOT variables.
+ 3. No "+=", "++", no ternary operator, no functions, no strings, no BREAK/CONTINUE.
+ 4. Every IF / WHILE / FOR needs its own END. ELSE belongs to the nearest IF.
+ 5. Commands take comma-separated arguments: PIXH i, h, s, v  (not spaces).
+ 6. Constants above 32767 are rejected. 1000 * 100 is fine.
+ 7. "%" and "/" truncate towards zero; for negative numbers prefer shifts (>>) or make the
+    value positive first. x % 0 and x / 0 give 0 (no crash).
+ 8. RAND(n) returns 0..n-1; RAND(0) returns 0.
+ 9. SIN(x) has period 256 and returns -256..256 (not -1..1). Scale: v = 128 + SIN(x) / 2.
+10. FOR a TO b evaluates b once and counts a, a+1, ..., b (inclusive). FOR k = 0 TO c - 1 for c items.
+11. HUE/SAT/SPEED are per-effect settings the USER controls; do not assign to them.
+12. The first frame has INIT == 1 and all M[] zero: initialise tables there.
+13. Pixels persist between frames. If the effect should not leave trails, redraw every pixel
+    (FILL 0,0,0 first) or use FOR ... PIXH over all LEDs.
+14. Do not assume N. Loops run to N - 1; scale speeds, counts and sizes with N.
+15. Keep lines under 159 characters; one statement per line; comments start with ';'.
+16. Output only plain ASCII (no smart quotes, no tabs needed, no unicode arrows).
+
+
+--- 6. WORKING WITH THE USER (iterate!) -----------------------------------------------------------
+
+* First reply: a complete, compact, commented script for the requested look, in ONE code block
+  wrapped in PROG BEGIN / PROG END, then 2-4 sentences: what it does, which knobs (SPEED/HUE/SAT)
+  matter, how to tune it (name the numbers to change, e.g. "tail length: change 9 in FADE ...").
+* The controller answers "OK" (plus "PROG n/500 ops, saved") or "ERR line N: message". N counts the
+  lines after PROG BEGIN including comments and blank lines. When the user pastes an error: find
+  that line, fix the cause, and resend the COMPLETE script (never just a diff).
+* "runtime=step limit exceeded" or odd looks: the user can run PROG STATUS and PIXELS (current
+  colours as RRGGBB per LED) and paste the output.
+* Prefer several small, testable improvements over one huge script. Start with the core motion,
+  add colour variety, then randomness, then polish.
+* When the user asks for something that does not fit (too many objects, too complex), say what
+  you simplified and why.
+* Ask at most one clarifying question, and only when the request is truly ambiguous; otherwise
+  choose sensible defaults and say which ones you chose.
+
+
+--- 7. TESTED EXAMPLES (full scripts) ---------------------------------------------------------------
+Below are complete scripts that run on the controller: use them as style references.

@@ -1,0 +1,20 @@
+; COMET - a comet with a fading tail that bounces at both ends of the strip
+; M[0] = position (1/256 LED), M[1] = direction (+1 / -1). HUE/SAT = colour, SPEED = speed
+d = MIN(DT, 50) * SPEED / 128
+FADE MAX(0, 256 - d * 9 / 4)
+IF INIT
+  M[1] = 1
+END
+M[0] = M[0] + M[1] * d * N * 256 / 4000
+IF M[0] >= (N - 1) * 256
+  M[0] = (N - 1) * 256
+  M[1] = -1
+END
+IF M[0] <= 0
+  M[0] = 0
+  M[1] = 1
+END
+i = M[0] >> 8
+f = M[0] & 255
+ADDH i, HUE, SAT, 255 - f
+ADDH i + 1, HUE, SAT, f

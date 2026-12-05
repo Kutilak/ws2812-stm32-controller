@@ -1,0 +1,27 @@
+; METEORS - several meteors of different colours and speeds fly along the strip, each with a long tail
+; Array M: 4 meteors x 4 values: M[4k] = position (1/256 LED), M[4k+1] = speed (0 = waiting),
+; M[4k+2] = hue, M[4k+3] = pause before the next launch in ms
+d = MIN(DT, 50) * SPEED / 128
+FADE MAX(0, 256 - d * 6 / 4)
+FOR k = 0 TO 3
+  s = k * 4
+  IF M[s + 1] == 0
+    M[s + 3] = M[s + 3] - d
+    IF M[s + 3] <= 0
+      M[s] = 0
+      M[s + 1] = N * 256 * (25 + RAND(60)) / 100
+      M[s + 2] = RAND(256)
+    END
+  ELSE
+    M[s] = M[s] + M[s + 1] * d / 1000
+    IF M[s] >= N * 256
+      M[s + 1] = 0
+      M[s + 3] = 300 + RAND(3000)
+    ELSE
+      i = M[s] >> 8
+      f = M[s] & 255
+      ADDH i, M[s + 2], 255, 255 - f
+      ADDH i + 1, M[s + 2], 255, f
+    END
+  END
+END

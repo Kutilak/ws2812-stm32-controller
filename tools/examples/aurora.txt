@@ -1,0 +1,9 @@
+; AURORA - slowly drifting bands of green and blue (northern lights). SPEED = rate
+; M[0] = phase (rate x time, wrapped so that it joins the sine of period 256)
+M[0] = (M[0] + MIN(DT, 50) * SPEED / 128) % 25600
+FOR i = 0 TO N - 1
+  x = M[0] / 100 + i * 512 / N
+  h = 120 + SIN(x) / 6
+  v = 130 + SIN(x * 3 / 2 + 64) / 4
+  PIXH i, h, 255, v
+END

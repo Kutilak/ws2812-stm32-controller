@@ -1,0 +1,1534 @@
+#!/usr/bin/env python3
+# WS2812 STM32 Controller - control application (GUI)
+# Copyright (c) 2026 Tomáš Stránský - https://github.com/kutilak/ws2812-stm32-controller
+# SPDX-License-Identifier: MIT (with attribution requirement, see LICENSE)
+"""WS2812 STM32 Controller - control application (GUI).
+
+Run:      pip install pyserial        (tkinter ships with Python)
+          python ws2812_gui.py
+
+Features: effect and parameter control, live preview, script editor + upload to the MCU,
+AI chat helper (builds a prompt with the language guide), backup/restore of settings to a
+file, Adalight (OpenRGB) test, console, English / Czech user interface.
+
+Options:
+  --lang cs|en                 start in the given language (otherwise the saved / system language)
+  --selftest [COMx]            automatic test against a connected device
+  --export-ai-guide FILE       save the complete AI guide (no MCU needed)
+  --version                    print the version
+"""
+import colorsys
+import datetime
+import json
+import os
+import re
+import sys
+import time
+import webbrowser
+from pathlib import Path
+
+try:
+    import serial
+    import serial.tools.list_ports as list_ports
+except ImportError:
+    print("pyserial is missing:  pip install pyserial")
+    sys.exit(1)
+
+from ws2812_i18n import LANGUAGES
+
+import tkinter as tk
+from tkinter import colorchooser, filedialog, messagebox, ttk
+
+HERE = Path(__file__).resolve().parent
+EXAMPLES_DIR = HERE / "examples"
+ADV_GUIDE = HERE / "ai_advanced_guide.txt"
+BASIC_FALLBACK = HERE.parent / "docs" / "help_ai.txt"
+HIST_DIR = Path.home() / ".ws2812_gui" / "scripts"
+CONFIG_FILE = Path.home() / ".ws2812_gui" / "config.json"
+LICENSE_FILE = HERE.parent / "LICENSE"
+MAX_LEDS = 128
+
+APP_NAME = "WS2812 STM32 Controller"
+APP_VERSION = "1.0.0"
+APP_AUTHOR = "Tomáš Stránský"
+APP_URL = "https://github.com/kutilak/ws2812-stm32-controller"
+ATTRIBUTION = "Based on %s by %s - %s" % (APP_NAME, APP_AUTHOR, APP_URL)
+
+
+# ---------------------------------------------------------------- jazyk / language
+def _system_language():
+    try:
+        import ctypes
+        lid = ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3FF
+        return "cs" if lid == 0x05 else "en"
+    except Exception:
+        return "en"
+
+
+def load_config():
+    try:
+        return json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_config(cfg):
+    try:
+        CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        CONFIG_FILE.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+
+
+LANG = load_config().get("lang") or _system_language()
+if LANG not in LANGUAGES:
+    LANG = "en"
+
+
+def set_language(code):
+    global LANG
+    LANG = code if code in LANGUAGES else "en"
+
+
+def _(text):
+    """Translate a (Czech) GUI text into the current language; unknown texts stay unchanged."""
+    return LANGUAGES.get(LANG, ("", {}))[1].get(text, text)
+
+
+EFFECT_HELP = {
+    "Solid": "Jedna barva na celém pásku. HUE/SAT = barva.",
+    "Rainbow": "Duha přes celý pásek, která se posouvá. SPEED = rychlost, SAT = sytost.",
+    "ColorCycle": "Celý pásek plynule mění barvu přes celé barevné kolo. SPEED = rychlost.",
+    "Chase": "Běžící body (každá 3. LED). HUE/SAT = barva, SPEED = rychlost.",
+    "Glitter": "Jednobarevný podklad (výchozí modrá) s krátkými ostrými třpytkami. SPEED = četnost.",
+    "Twinkle": "Tlumený podklad s jemným pomalým jiskřením. HUE/SAT = barva, SPEED = rychlost.",
+    "Fire": "Plamen od začátku pásku. SPEED = rychlost.",
+    "Palette": "Plynulý přechod 8 barev z palety (dole). SPEED = rychlost.",
+    "Script": "Uživatelský skript (záložka Skript). Výchozí je ohňostroj. SPEED/HUE/SAT čte skript.",
+}
+
+KEYWORDS = {"IF", "ELSE", "END", "WHILE", "FOR", "TO", "FILL", "FADE", "PIX", "ADD", "PIXH", "ADDH"}
+FUNCS = {"RAND", "SIN", "SQRT", "ABS", "MIN", "MAX"}
+CONSTS = {"N", "T", "DT", "INIT", "SPEED", "HUE", "SAT", "M"}
+
+AI_INTRO = (
+    "You will write lighting-effect scripts for a WS2812 LED strip controller (STM32). Read the "
+    "controller's own language guide and the advanced guide below carefully, then answer the USER "
+    "REQUEST at the end.\n"
+    "Answer with ONE code block 'PROG BEGIN' ... 'PROG END' that contains only valid script lines "
+    "(plain ASCII), followed by a short explanation in the language the user writes in: what the "
+    "effect does and which knobs (SPEED/HUE/SAT) it uses. Do not invent commands "
+    "that are not in the guide. If the controller later reports an error, fix it and send the "
+    "complete corrected block."
+)
+
+
+# --------------------------------------------------------------------------------------
+# Komunikace s MCU
+# --------------------------------------------------------------------------------------
+class LinkError(Exception):
+    pass
+
+
+class Link:
+    def __init__(self, log):
+        self.ser = None
+        self.log = log
+
+    @property
+    def connected(self):
+        return self.ser is not None and self.ser.is_open
+
+    def open(self, port):
+        self.close()
+        self.ser = serial.Serial(port, 115200, timeout=1, write_timeout=2)
+        time.sleep(0.3)
+        self.ser.write(b"\n")            # pri otevreni portu muze proklouznout nahodny bajt
+        time.sleep(0.2)
+        self.ser.reset_input_buffer()
+
+    def close(self):
+        if self.ser is not None:
+            try:
+                self.ser.close()
+            except Exception:
+                pass
+        self.ser = None
+
+    def cmd(self, text, total_timeout=4.0, quiet=False):
+        """Posle jeden prikaz a ceka na OK / ERR. Vraci (ok, radky vcetne posledniho)."""
+        if not self.connected:
+            raise LinkError(_("Není připojeno"))
+        if not quiet:
+            self.log(">", text)
+        try:
+            self.ser.write((text.strip() + "\n").encode())
+            lines = []
+            end = time.time() + total_timeout
+            while time.time() < end:
+                raw = self.ser.readline()
+                if not raw:
+                    continue
+                line = raw.decode(errors="replace").rstrip("\r\n")
+                lines.append(line)
+                if not quiet:
+                    self.log("<", line)
+                if line == "OK" or line.startswith("ERR"):
+                    return line == "OK", lines
+            raise LinkError(_("Žádná odpověď na: ") + text)
+        except (serial.SerialException, OSError) as e:
+            self.close()
+            raise LinkError(str(e))
+
+    def upload(self, lines):
+        """PROG BEGIN, radky skriptu (bez cekani na odpoved), PROG END."""
+        ok, out = self.cmd("PROG BEGIN")
+        if not ok:
+            return False, out
+        try:
+            for ln in lines:
+                self.ser.write((ln.rstrip() + "\n").encode())
+                time.sleep(0.004)        # USB buffer MCU je maly
+        except (serial.SerialException, OSError) as e:
+            self.close()
+            raise LinkError(str(e))
+        self.log(">", _("(%d řádků skriptu)") % len(lines))
+        return self.cmd("PROG END", total_timeout=8)
+
+    def write_raw(self, data):
+        if not self.connected:
+            raise LinkError(_("Není připojeno"))
+        try:
+            self.ser.write(data)
+        except (serial.SerialException, OSError) as e:
+            self.close()
+            raise LinkError(str(e))
+
+
+def parse_get(lines):
+    """Prevede vystup GET na slovnik."""
+    m = {"fx": {}, "pal": [""] * 8}
+    for l in lines:
+        r = re.match(r"VERSION=(\S+)", l)
+        if r:
+            m["version"] = r.group(1)
+        r = re.match(r"MODE=(\d+)", l)
+        if r:
+            m["mode"] = int(r.group(1))
+        r = re.match(r"POWER=(\d+)", l)
+        if r:
+            m["power"] = int(r.group(1))
+        r = re.match(r"BRIGHT=(\d+)", l)
+        if r:
+            m["bright"] = int(r.group(1))
+        r = re.match(r"LEDS=(\d+)", l)
+        if r:
+            m["leds"] = int(r.group(1))
+        r = re.match(r"CURRLIMIT=(\d+)", l)
+        if r:
+            m["curlimit"] = int(r.group(1))
+        elif l.startswith("CURRLIMIT=0"):
+            m["curlimit"] = 0
+        r = re.match(r"CURRENT=(\d+) mA", l)
+        if r:
+            m["current"] = int(r.group(1))
+            m["limiting"] = "LIMITING" in l
+        r = re.match(r"SAFE=(\d+)", l)
+        if r:
+            m["safe"] = int(r.group(1))
+        r = re.match(r"SLEEP=(.*)", l)
+        if r:
+            m["sleep"] = r.group(1).strip()
+        r = re.match(r"ADALIGHT=(\w+) active=(\d+) frames=(\d+)", l)
+        if r:
+            m["ada_on"] = r.group(1) == "on"
+            m["ada_active"] = r.group(2) == "1"
+            m["ada_frames"] = int(r.group(3))
+        r = re.match(r"FX(\d+)\s+(\S+)\s+SPEED=(\d+)\s+HUE=(\d+)\s+SAT=(\d+)", l)
+        if r:
+            m["fx"][int(r.group(1))] = {"name": r.group(2), "speed": int(r.group(3)),
+                                         "hue": int(r.group(4)), "sat": int(r.group(5))}
+        r = re.match(r"PAL(\d)=([0-9A-Fa-f]{6})", l)
+        if r:
+            m["pal"][int(r.group(1))] = r.group(2).upper()
+    return m
+
+
+def hue_hex(h, s=255, v=255):
+    r, g, b = colorsys.hsv_to_rgb(h / 256.0, s / 255.0, v / 255.0)
+    return "#%02x%02x%02x" % (int(r * 255), int(g * 255), int(b * 255))
+
+
+def prepare_script(text):
+    """Odstrani obal PROG BEGIN/END a markdown znacky. Vraci (radky, posun cisel radku)."""
+    lines = [l.rstrip("\r") for l in text.split("\n")]
+    offset = 0
+    # markdown ``` a uvodni prazdne radky
+    cleaned = []
+    for l in lines:
+        if l.strip().startswith("```"):
+            if not cleaned:
+                offset += 1
+            continue
+        cleaned.append(l)
+    lines = cleaned
+    while lines and not lines[0].strip():
+        lines.pop(0)
+        offset += 1
+    if lines and lines[0].strip().upper() == "PROG BEGIN":
+        lines.pop(0)
+        offset += 1
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if lines and lines[-1].strip().upper() == "PROG END":
+        lines.pop()
+    return lines, offset
+
+
+def extract_script(reply):
+    """Z odpovedi AI vybere kod: blok v ``` (prednostne s PROG BEGIN), jinak cely text."""
+    blocks = re.findall(r"```[^\n]*\n(.*?)```", reply, flags=re.S)
+    if blocks:
+        for b in blocks:
+            if "PROG BEGIN" in b.upper():
+                return b
+        return blocks[0]
+    m = re.search(r"PROG BEGIN.*?PROG END", reply, flags=re.S | re.I)
+    return m.group(0) if m else reply
+
+
+# --------------------------------------------------------------------------------------
+# Aplikace
+# --------------------------------------------------------------------------------------
+class App(tk.Tk):
+    def __init__(self, headless=False):
+        super().__init__()
+        self.headless = headless
+        self.title("%s v%s" % (APP_NAME, APP_VERSION))
+        self.geometry("1020x760")
+        self.minsize(900, 640)
+        self.link = Link(self.log)
+        self.model = {}
+        self._updating = False
+        self._debounce_ids = {}
+        self._user_t = 0.0
+        self._basic_guide = None
+        self._ada_running = False
+        self._ada_t0 = 0.0
+        self._prev_ids = []
+        self._prev_n = 0
+        self._poll_tick = 0
+        self.last_error = ""
+        self.ports = []
+
+        self.build_ui()
+        self.bind("<F5>", lambda e: self.upload_script())
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
+        if not headless:
+            self.after(300, self.auto_connect)
+            self.after(150, self._poll)
+
+    def build_ui(self):
+        """(Re)builds the whole window - used at start-up and when the language changes."""
+        saved_script = self.script_text() if hasattr(self, "editor") else None
+        saved_console = self.console.get("1.0", "end-1c") if hasattr(self, "console") else ""
+        saved_tab = self.nb.index(self.nb.select()) if hasattr(self, "nb") and self.nb.tabs() else 0
+        for w in self.winfo_children():
+            w.destroy()
+        self._prev_ids = []
+        self._prev_n = 0
+        self.status_var_bottom = tk.StringVar(value="")
+        self._build_top()
+        ttk.Label(self, textvariable=self.status_var_bottom, anchor="w").pack(side="bottom", fill="x", padx=10, pady=(0, 6))
+        self.nb = ttk.Notebook(self)
+        self.nb.pack(fill="both", expand=True, padx=8, pady=(0, 4))
+        self._build_console_tab()      # first, so that log() works
+        self._build_control_tab()
+        self._build_script_tab()
+        self._build_ai_tab()
+        self._build_files_tab()
+        self._build_ada_tab()
+        self._build_about_tab()
+        for t, name in ((self.tab_control, _("Ovládání")), (self.tab_script, _("Skript")), (self.tab_ai, _("AI pomocník")),
+                        (self.tab_files, _("Soubory a paměť")), (self.tab_ada, "Adalight / OpenRGB"),
+                        (self.tab_console, _("Konzole")), (self.tab_about, _("O programu"))):
+            self.nb.add(t, text=name)
+        if saved_script is not None:
+            self.editor.delete("1.0", "end")
+            self.editor.insert("1.0", saved_script)
+            self.editor.edit_modified(True)
+            self._on_edit()
+        if saved_console:
+            self.console.configure(state="normal")
+            self.console.insert("1.0", saved_console + "\n")
+            self.console.configure(state="disabled")
+        self.refresh_ports()
+        self.set_connected_ui(self.link.connected)
+        if self.model:
+            self.apply_model_to_ui()
+        try:
+            self.nb.select(saved_tab)
+        except tk.TclError:
+            pass
+
+    def change_language(self, code):
+        if code == LANG:
+            return
+        set_language(code)
+        cfg = load_config()
+        cfg["lang"] = code
+        save_config(cfg)
+        self.build_ui()
+
+    # ---------------------------------------------------------------- pomocne
+    def log(self, direction, text):
+        if not hasattr(self, "console"):
+            return
+        self.console.configure(state="normal")
+        self.console.insert("end", "%s %s\n" % (direction, text))
+        n = int(self.console.index("end-1c").split(".")[0])
+        if n > 3000:
+            self.console.delete("1.0", "500.0")
+        self.console.see("end")
+        self.console.configure(state="disabled")
+
+    def info(self, text):
+        self.status_var_bottom.set(text)
+
+    def error(self, text):
+        self.status_var_bottom.set("⚠ " + text)
+        if not self.headless:
+            messagebox.showerror(_("Chyba"), text)
+
+    def send(self, cmd, **kw):
+        """Posle prikaz; pri chybe spojeni odpoji UI. Vraci (ok, radky)."""
+        try:
+            return self.link.cmd(cmd, **kw)
+        except LinkError as e:
+            self.on_link_error(str(e))
+            return False, [str(e)]
+
+    def on_link_error(self, msg):
+        self.status_var.set(_("Chyba spojení: ") + msg)
+        if not self.link.connected:
+            self.set_connected_ui(False)
+
+    def debounce(self, key, fn, ms=140):
+        if key in self._debounce_ids:
+            self.after_cancel(self._debounce_ids[key])
+        self._user_t = time.time()
+        self._debounce_ids[key] = self.after(ms, fn)
+
+    def basic_guide(self):
+        """Zakladni navod pro AI: z MCU (HELP AI), jinak ulozeny soubor."""
+        if self._basic_guide:
+            return self._basic_guide
+        if self.link.connected:
+            ok, lines = self.send("HELP AI", total_timeout=10, quiet=True)
+            if ok:
+                self._basic_guide = "\n".join(lines[:-1]).strip() + "\n"
+                return self._basic_guide
+        if BASIC_FALLBACK.exists():
+            self._basic_guide = BASIC_FALLBACK.read_text(encoding="utf-8")
+            return self._basic_guide
+        return _("(Základní návod není k dispozici: připojte MCU a použijte příkaz HELP AI.)")
+
+    def builtin_examples(self):
+        text = self.basic_guide()
+        blocks = [b for b in re.findall(r"PROG BEGIN\n(.*?)\nPROG END", text, flags=re.S)
+                  if "<script lines>" not in b]
+        names = [_("Vlny (vestavěné)"), _("Ohňostroj (vestavěný)")]
+        return {names[i]: blocks[i] + "\n" for i in range(min(len(blocks), len(names)))}
+
+    # ---------------------------------------------------------------- horni listy
+    def _build_top(self):
+        top = ttk.Frame(self)
+        top.pack(fill="x", padx=8, pady=(8, 2))
+        ttk.Label(top, text="Port:").pack(side="left")
+        self.port_var = tk.StringVar()
+        self.port_cb = ttk.Combobox(top, textvariable=self.port_var, width=38, state="readonly")
+        self.port_cb.pack(side="left", padx=4)
+        ttk.Button(top, text=_("Obnovit"), command=self.refresh_ports).pack(side="left")
+        self.conn_btn = ttk.Button(top, text=_("Připojit"), command=self.toggle_connect)
+        self.conn_btn.pack(side="left", padx=6)
+        self.status_var = tk.StringVar(value=_("Nepřipojeno"))
+        ttk.Label(top, textvariable=self.status_var).pack(side="left", padx=8)
+        self.preview_var = tk.BooleanVar(value=getattr(self, "_preview_on", True))
+        ttk.Checkbutton(top, text=_("Živý náhled"), variable=self.preview_var,
+                        command=lambda: setattr(self, "_preview_on", self.preview_var.get())).pack(side="right")
+        names = [LANGUAGES[c][0] for c in LANGUAGES]
+        self.lang_var = tk.StringVar(value=LANGUAGES[LANG][0])
+        lang_cb = ttk.Combobox(top, textvariable=self.lang_var, values=names, width=9, state="readonly")
+        lang_cb.pack(side="right", padx=(0, 12))
+        lang_cb.bind("<<ComboboxSelected>>", lambda e: self.change_language(
+            next(c for c in LANGUAGES if LANGUAGES[c][0] == self.lang_var.get())))
+        ttk.Label(top, text=_("Jazyk:")).pack(side="right", padx=(0, 4))
+        self.preview = tk.Canvas(self, height=26, bg="#101010", highlightthickness=0)
+        self.preview.pack(fill="x", padx=8, pady=(2, 6))
+        self.preview.bind("<Configure>", lambda e: self._rebuild_preview(self._prev_n))
+
+    def refresh_ports(self):
+        self.ports = list(list_ports.comports())
+        labels = ["%s — %s" % (p.device, p.description) for p in self.ports]
+        self.port_cb["values"] = labels
+        pick = 0
+        for i, p in enumerate(self.ports):
+            if p.vid == 0x0483 and p.pid == 0x5740:
+                pick = i
+                break
+        if labels:
+            self.port_cb.current(pick)
+
+    def selected_port(self):
+        i = self.port_cb.current()
+        return self.ports[i].device if 0 <= i < len(self.ports) else None
+
+    def auto_connect(self):
+        if not self.link.connected and self.ports:
+            for p in self.ports:
+                if p.vid == 0x0483 and p.pid == 0x5740:
+                    self.connect()
+                    break
+
+    def toggle_connect(self):
+        if self.link.connected:
+            self.disconnect()
+        else:
+            self.connect()
+
+    def connect(self, port=None):
+        port = port or self.selected_port()
+        if not port:
+            self.error(_("Nevybrán žádný port."))
+            return False
+        try:
+            self.link.open(port)
+        except Exception as e:
+            self.error(_("Nelze otevřít %s:\n%s\n\nPokud port používá jiný program (např. OpenRGB), zavřete ho.") % (port, e))
+            return False
+        ok, lines = self.send("GET")
+        if not ok:
+            self.error(_("Zařízení na %s neodpovídá jako WS2812 kontroler.") % port)
+            self.link.close()
+            return False
+        self.model = parse_get(lines)
+        self._basic_guide = None
+        self.set_connected_ui(True)
+        self.apply_model_to_ui()
+        self.status_var.set(_("Připojeno: %s") % port)
+        return True
+
+    def disconnect(self):
+        self._ada_running = False
+        self.link.close()
+        self.set_connected_ui(False)
+
+    def set_connected_ui(self, on):
+        self.conn_btn.configure(text=_("Odpojit") if on else _("Připojit"))
+        if on and self.link.ser is not None:
+            self.status_var.set(_("Připojeno: %s") % self.link.ser.port)
+        if not on:
+            self.status_var.set(_("Nepřipojeno"))
+            self.info("")
+
+    def refresh(self):
+        ok, lines = self.send("GET", quiet=True)
+        if ok:
+            self.model = parse_get(lines)
+            self.apply_model_to_ui()
+
+    def on_close(self):
+        self._ada_running = False
+        self.link.close()
+        self.destroy()
+
+    # ---------------------------------------------------------------- zivy nahled
+    def _rebuild_preview(self, n):
+        self.preview.delete("all")
+        self._prev_ids = []
+        self._prev_n = n
+        if n <= 0:
+            return
+        w = max(self.preview.winfo_width(), 100)
+        cw = w / n
+        for i in range(n):
+            self._prev_ids.append(self.preview.create_rectangle(
+                i * cw, 0, (i + 1) * cw - (1 if cw > 4 else 0), 26, fill="#000000", width=0))
+
+    def draw_preview(self, hexes):
+        if len(hexes) != self._prev_n:
+            self._rebuild_preview(len(hexes))
+        for rid, h in zip(self._prev_ids, hexes):
+            self.preview.itemconfigure(rid, fill="#" + h)
+
+    def _poll(self):
+        try:
+            if self.link.connected and not self._ada_running:
+                self._poll_tick += 1
+                if self.preview_var.get():
+                    ok, lines = self.send("PIXELS", quiet=True, total_timeout=1.5)
+                    if ok and lines and lines[0].startswith("PIXELS"):
+                        self.draw_preview(lines[0].split()[1:])
+                if self._poll_tick % 15 == 0:
+                    ok, lines = self.send("GET", quiet=True, total_timeout=2)
+                    if ok:
+                        new = parse_get(lines)
+                        changed = any(new.get(k) != self.model.get(k) for k in
+                                      ("mode", "power", "bright", "leds", "curlimit", "fx", "pal", "safe"))
+                        self.model = new
+                        self._update_readouts()
+                        if changed and time.time() - self._user_t > 2.0:
+                            self.apply_model_to_ui()
+        finally:
+            self.after(130, self._poll)
+
+    def _update_readouts(self):
+        m = self.model
+        txt = _("Odběr ≈ %s mA%s") % (m.get("current", "?"), "  (LIMIT zasahuje)" if m.get("limiting") else "")
+        sl = m.get("sleep", "off")
+        if sl != "off":
+            txt += _("   |   Spánek za %s") % sl
+        if m.get("safe"):
+            txt += _("   |   NOUZOVÝ REŽIM")
+        if m.get("ada_active"):
+            txt += _("   |   Adalight aktivní")
+        self.readout_var.set(txt)
+        self.ada_status_var.set(_("Příjem Adalight: %s, aktivní: %s, přijato rámců: %s") % (
+            "zapnut" if m.get("ada_on") else "vypnut", "ano" if m.get("ada_active") else "ne", m.get("ada_frames", 0)))
+
+    # ---------------------------------------------------------------- zalozka OVLADANI
+    def _build_control_tab(self):
+        t = self.tab_control = ttk.Frame(self.nb)
+        left = ttk.LabelFrame(t, text=_("Efekt"))
+        left.pack(side="left", fill="y", padx=6, pady=6)
+        self.fx_list = tk.Listbox(left, height=11, width=22, exportselection=False, font=("Segoe UI", 11))
+        self.fx_list.pack(padx=6, pady=6)
+        self.fx_list.bind("<<ListboxSelect>>", self.on_fx_select)
+        self.fx_desc = tk.StringVar()
+        ttk.Label(left, textvariable=self.fx_desc, wraplength=190, justify="left").pack(padx=6, pady=(0, 8))
+
+        mid = ttk.Frame(t)
+        mid.pack(side="left", fill="both", expand=True, pady=6)
+
+        par = ttk.LabelFrame(mid, text=_("Parametry vybraného efektu"))
+        par.pack(fill="x", padx=6)
+        self.speed_s = self._scale(par, _("SPEED (rychlost)"), 1, 255, lambda v: self.debounce("speed", self.apply_param))
+        self.hue_s = self._scale(par, _("HUE (odstín)"), 0, 255, lambda v: self.debounce("hue", self.apply_param))
+        self.sat_s = self._scale(par, _("SAT (sytost)"), 0, 255, lambda v: self.debounce("sat", self.apply_param))
+        self.swatch = tk.Label(par, text=_("  barva  "), bg="#ff0000", width=12)
+        self.swatch.pack(anchor="w", padx=8, pady=(0, 6))
+
+        com = ttk.LabelFrame(mid, text=_("Společné"))
+        com.pack(fill="x", padx=6, pady=6)
+        self.bright_s = self._scale(com, _("Jas"), 0, 255, lambda v: self.debounce("bright", self.apply_bright))
+        row = ttk.Frame(com)
+        row.pack(fill="x", padx=8, pady=3)
+        ttk.Label(row, text=_("Počet LED (1–%d):") % MAX_LEDS).pack(side="left")
+        self.leds_var = tk.StringVar(value="30")
+        sp = ttk.Spinbox(row, from_=1, to=MAX_LEDS, width=6, textvariable=self.leds_var, command=self.apply_leds)
+        sp.pack(side="left", padx=6)
+        sp.bind("<Return>", lambda e: self.apply_leds())
+        sp.bind("<FocusOut>", lambda e: self.apply_leds())
+        ttk.Label(row, text=_("Proudový limit [mA] (0 = vypnuto):")).pack(side="left", padx=(16, 0))
+        self.curr_var = tk.StringVar(value="2000")
+        ce = ttk.Entry(row, width=7, textvariable=self.curr_var)
+        ce.pack(side="left", padx=6)
+        ce.bind("<Return>", lambda e: self.apply_curr())
+        ttk.Button(row, text=_("Nastavit"), command=self.apply_curr).pack(side="left")
+        row2 = ttk.Frame(com)
+        row2.pack(fill="x", padx=8, pady=3)
+        self.power_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(row2, text=_("Zapnuto"), variable=self.power_var, command=self.apply_power).pack(side="left")
+        self.safe_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(row2, text=_("Nouzový režim"), variable=self.safe_var, command=self.apply_safe).pack(side="left", padx=14)
+        ttk.Label(row2, text=_("Spánek za [min]:")).pack(side="left", padx=(14, 0))
+        self.sleep_var = tk.StringVar(value="30")
+        ttk.Spinbox(row2, from_=1, to=1440, width=5, textvariable=self.sleep_var).pack(side="left", padx=4)
+        ttk.Button(row2, text=_("Spustit"), command=lambda: self.send("SLEEP " + self._int(self.sleep_var, 30))).pack(side="left")
+        ttk.Button(row2, text=_("Zrušit"), command=lambda: self.send("SLEEP 0")).pack(side="left", padx=4)
+        self.readout_var = tk.StringVar(value="")
+        ttk.Label(com, textvariable=self.readout_var).pack(anchor="w", padx=8, pady=(2, 6))
+
+        pal = ttk.LabelFrame(mid, text=_("Paleta (efekt Palette) – klikni na barvu"))
+        pal.pack(fill="x", padx=6)
+        self.pal_btns = []
+        for i in range(8):
+            b = tk.Button(pal, text=str(i), width=7, height=2, command=lambda i=i: self.choose_palette(i))
+            b.pack(side="left", padx=3, pady=6)
+            self.pal_btns.append(b)
+
+        act = ttk.Frame(mid)
+        act.pack(fill="x", padx=6, pady=8)
+        ttk.Button(act, text=_("Uložit do paměti MCU"), command=self.do_save).pack(side="left")
+        ttk.Button(act, text=_("Načíst z MCU"), command=self.do_load).pack(side="left", padx=6)
+        ttk.Button(act, text=_("Tovární nastavení"), command=self.do_reset).pack(side="left")
+        ttk.Button(act, text=_("Restart MCU"), command=self.do_reboot).pack(side="right")
+
+    def _scale(self, parent, label, lo, hi, cmd):
+        f = ttk.Frame(parent)
+        f.pack(fill="x", padx=8, pady=2)
+        ttk.Label(f, text=label, width=18).pack(side="left")
+        s = tk.Scale(f, from_=lo, to=hi, orient="horizontal", length=360, showvalue=True, command=cmd)
+        s.pack(side="left", fill="x", expand=True)
+        return s
+
+    @staticmethod
+    def _int(var, default):
+        try:
+            return str(int(float(var.get())))
+        except (ValueError, tk.TclError):
+            return str(default)
+
+    def selected_fx(self):
+        sel = self.fx_list.curselection()
+        return sel[0] if sel else self.model.get("mode", 0)
+
+    def apply_model_to_ui(self):
+        m = self.model
+        if not m:
+            return
+        self._updating = True
+        try:
+            names = [m["fx"][i]["name"] if i in m["fx"] else str(i) for i in range(max(m["fx"]) + 1)] if m["fx"] else []
+            cur = ["%d  %s" % (i, n) for i, n in enumerate(names)]
+            if list(self.fx_list.get(0, "end")) != cur:
+                self.fx_list.delete(0, "end")
+                for c in cur:
+                    self.fx_list.insert("end", c)
+            mode = m.get("mode", 0)
+            self.fx_list.selection_clear(0, "end")
+            self.fx_list.selection_set(mode)
+            self.fx_list.see(mode)
+            self._show_fx(mode)
+            self.bright_s.set(m.get("bright", 0))
+            self.leds_var.set(str(m.get("leds", 1)))
+            self.curr_var.set(str(m.get("curlimit", 0)))
+            self.power_var.set(bool(m.get("power", 1)))
+            self.safe_var.set(bool(m.get("safe", 0)))
+            for i, b in enumerate(self.pal_btns):
+                h = m["pal"][i] if m.get("pal") else ""
+                if h:
+                    b.configure(bg="#" + h, activebackground="#" + h,
+                                fg="#ffffff" if sum(int(h[j:j + 2], 16) for j in (0, 2, 4)) < 380 else "#000000")
+            self.ada_var.set(bool(m.get("ada_on", True)))
+            self.fw_var.set(_("Verze firmwaru: %s") % m.get("version", "?"))
+            self._update_readouts()
+            if m.get("leds") and m["leds"] != self._prev_n:
+                self._rebuild_preview(m["leds"])
+        finally:
+            self._updating = False
+
+    def _show_fx(self, idx):
+        fx = self.model.get("fx", {}).get(idx)
+        if not fx:
+            return
+        self.speed_s.set(fx["speed"])
+        self.hue_s.set(fx["hue"])
+        self.sat_s.set(fx["sat"])
+        self.swatch.configure(bg=hue_hex(fx["hue"], fx["sat"]))
+        self.fx_desc.set(_(EFFECT_HELP.get(fx["name"], "")))
+
+    def on_fx_select(self, _e=None):
+        if self._updating:
+            return
+        idx = self.selected_fx()
+        self._user_t = time.time()
+        ok, _ = self.send("MODE %d" % idx)
+        if ok:
+            self.model["mode"] = idx
+            self._show_fx(idx)
+
+    def apply_param(self):
+        if self._updating or not self.link.connected:
+            return
+        e = self.selected_fx()
+        for key, scale in (("speed", self.speed_s), ("hue", self.hue_s), ("sat", self.sat_s)):
+            v = int(scale.get())
+            fx = self.model.get("fx", {}).get(e)
+            if fx is not None and fx[key] != v:
+                if self.send("%s %d %d" % (key.upper(), v, e), quiet=True)[0]:
+                    fx[key] = v
+        fx = self.model.get("fx", {}).get(e)
+        if fx:
+            self.swatch.configure(bg=hue_hex(fx["hue"], fx["sat"]))
+
+    def apply_bright(self):
+        if not self._updating and self.link.connected:
+            v = int(self.bright_s.get())
+            if v != self.model.get("bright") and self.send("BRIGHT %d" % v, quiet=True)[0]:
+                self.model["bright"] = v
+
+    def apply_leds(self):
+        if self._updating or not self.link.connected:
+            return
+        n = max(1, min(MAX_LEDS, int(self._int(self.leds_var, 30))))
+        self.leds_var.set(str(n))
+        if n != self.model.get("leds"):
+            if self.send("LEDS %d" % n)[0]:
+                self.model["leds"] = n
+                self._rebuild_preview(n)
+
+    def apply_curr(self):
+        if self._updating or not self.link.connected:
+            return
+        v = max(0, min(25400, int(self._int(self.curr_var, 2000))))
+        if self.send("CURRLIMIT %d" % v)[0]:
+            self.model["curlimit"] = v
+            self.info(_("Proudový limit nastaven na %s.") % ("vypnuto" if v == 0 else "%d mA" % v))
+
+    def apply_power(self):
+        if not self._updating:
+            self.send("POWER %d" % (1 if self.power_var.get() else 0))
+
+    def apply_safe(self):
+        if not self._updating:
+            self.send("SAFE %d" % (1 if self.safe_var.get() else 0))
+
+    def choose_palette(self, i):
+        cur = self.model.get("pal", [""] * 8)[i] or "000000"
+        c = colorchooser.askcolor(color="#" + cur, title=_("Barva %d v paletě") % i)
+        if c and c[1]:
+            self.set_palette(i, c[1].lstrip("#"))
+
+    def set_palette(self, i, hexrgb):
+        hexrgb = hexrgb.upper()
+        if self.send("PAL %d %s" % (i, hexrgb))[0]:
+            self.model["pal"][i] = hexrgb
+            self.apply_model_to_ui()
+
+    def do_save(self):
+        ok, _ = self.send("SAVE")
+        self.info(_("Nastavení uloženo do paměti MCU.") if ok else _("Uložení se nezdařilo."))
+
+    def do_load(self):
+        if self.send("LOAD")[0]:
+            self.refresh()
+            self.info(_("Nastavení načteno z paměti MCU."))
+
+    def do_reset(self):
+        if self.headless or messagebox.askyesno(_("Tovární nastavení"), _("Obnovit tovární nastavení? (Uloží se až po SAVE / za 10 s.)")):
+            if self.send("RESET")[0]:
+                self.refresh()
+
+    def do_reboot(self):
+        if self.link.connected:
+            self.send("REBOOT")
+            self.disconnect()
+            self.status_var.set(_("MCU se restartuje – za chvíli klikněte na Připojit."))
+
+    # ---------------------------------------------------------------- zalozka SKRIPT
+    def _build_script_tab(self):
+        t = self.tab_script = ttk.Frame(self.nb)
+        bar = ttk.Frame(t)
+        bar.pack(fill="x", padx=6, pady=6)
+        ttk.Button(bar, text=_("Nový"), command=self.script_new).pack(side="left")
+        ttk.Button(bar, text=_("Otevřít…"), command=self.script_open).pack(side="left", padx=4)
+        ttk.Button(bar, text=_("Uložit…"), command=self.script_save).pack(side="left")
+        self.examples_btn = ttk.Menubutton(bar, text=_("Příklady"))
+        self.examples_btn.pack(side="left", padx=8)
+        self.examples_menu = tk.Menu(self.examples_btn, tearoff=0, postcommand=self._fill_examples_menu)
+        self.examples_btn["menu"] = self.examples_menu
+        ttk.Button(bar, text=_("Nahrát do MCU a spustit (F5)"), command=self.upload_script).pack(side="left", padx=14)
+        ttk.Button(bar, text=_("Stav (PROG STATUS)"), command=self.script_status).pack(side="left")
+        ttk.Button(bar, text=_("Smazat skript v MCU"), command=self.script_clear).pack(side="right")
+
+        body = ttk.Frame(t)
+        body.pack(fill="both", expand=True, padx=6)
+        self.gutter = tk.Text(body, width=4, padx=4, takefocus=0, border=0, background="#eeeeee",
+                              foreground="#777777", font=("Consolas", 11), state="disabled")
+        self.gutter.pack(side="left", fill="y")
+        self.editor = tk.Text(body, wrap="none", undo=True, font=("Consolas", 11), tabs=("1c",))
+        sb = ttk.Scrollbar(body, orient="vertical", command=self._editor_yview)
+        self.editor.configure(yscrollcommand=lambda a, b: (sb.set(a, b), self.gutter.yview_moveto(a)))
+        self.editor.pack(side="left", fill="both", expand=True)
+        sb.pack(side="left", fill="y")
+        self.editor.tag_configure("comment", foreground="#2e8b57")
+        self.editor.tag_configure("keyword", foreground="#0033cc", font=("Consolas", 11, "bold"))
+        self.editor.tag_configure("func", foreground="#8a2be2")
+        self.editor.tag_configure("const", foreground="#c25b00")
+        self.editor.tag_configure("number", foreground="#b00020")
+        self.editor.tag_configure("errline", background="#ffd0d0")
+        self.editor.bind("<<Modified>>", self._on_edit)
+        self.editor.bind("<KeyRelease>", lambda e: self._update_cursor())
+        self.editor.bind("<ButtonRelease>", lambda e: self._update_cursor())
+        self.script_status_var = tk.StringVar(value="")
+        self.script_err_var = tk.StringVar(value="")
+        ttk.Label(t, textvariable=self.script_err_var, foreground="#b00020").pack(fill="x", padx=8, pady=(4, 0))
+        ttk.Label(t, textvariable=self.script_status_var).pack(fill="x", padx=8, pady=(0, 6))
+        self.editor.insert("1.0", _("; Nový skript – viz záložka AI pomocník nebo menu Příklady\n"
+                                  "FOR i = 0 TO N - 1\n  PIXH i, HUE, SAT, 120\nEND\n"))
+        self._on_edit()
+
+    def _editor_yview(self, *args):
+        self.editor.yview(*args)
+        self.gutter.yview(*args)
+
+    def _fill_examples_menu(self):
+        self.examples_menu.delete(0, "end")
+        items = []
+        if EXAMPLES_DIR.exists():
+            for p in sorted(EXAMPLES_DIR.glob("*.txt")):
+                items.append((p.stem.capitalize() + _(" (příklad)"), p.read_text(encoding="utf-8")))
+        try:
+            for name, src in self.builtin_examples().items():
+                items.append((name, src))
+        except Exception:
+            pass
+        for name, src in items:
+            self.examples_menu.add_command(label=name, command=lambda s=src: self.script_set(s))
+        if not items:
+            self.examples_menu.add_command(label=_("(žádné příklady)"), state="disabled")
+
+    def script_text(self):
+        return self.editor.get("1.0", "end-1c")
+
+    def script_set(self, text):
+        self.editor.delete("1.0", "end")
+        self.editor.insert("1.0", text.rstrip("\n") + "\n")
+        self.script_err_var.set("")
+        self.editor.tag_remove("errline", "1.0", "end")
+        self._on_edit()
+
+    def script_new(self):
+        self.script_set(_("; Nový skript\n"))
+
+    def script_open(self):
+        p = filedialog.askopenfilename(title=_("Otevřít skript"), filetypes=[(_("Skript"), "*.txt *.wsl"), (_("Vše"), "*.*")])
+        if p:
+            self.script_set(Path(p).read_text(encoding="utf-8", errors="replace"))
+            self.info(_("Načteno: ") + p)
+
+    def script_save(self):
+        p = filedialog.asksaveasfilename(title=_("Uložit skript"), defaultextension=".txt",
+                                         filetypes=[(_("Skript"), "*.txt"), (_("Vše"), "*.*")])
+        if p:
+            Path(p).write_text(self.script_text(), encoding="utf-8")
+            self.info(_("Uloženo: ") + p)
+
+    def _on_edit(self, _e=None):
+        if not self.editor.edit_modified():
+            return
+        self.editor.edit_modified(False)
+        self.debounce("hl", self._highlight, 200)
+        self._update_gutter()
+        self._update_cursor()
+
+    def _update_gutter(self):
+        n = int(self.editor.index("end-1c").split(".")[0])
+        self.gutter.configure(state="normal")
+        self.gutter.delete("1.0", "end")
+        self.gutter.insert("1.0", "\n".join(str(i) for i in range(1, n + 1)))
+        self.gutter.configure(state="disabled")
+        self.gutter.yview_moveto(self.editor.yview()[0])
+
+    def _update_cursor(self):
+        ln, col = self.editor.index("insert").split(".")
+        lines, _off = prepare_script(self.script_text())
+        self.script_status_var.set(_("Řádek %s, sloupec %d   |   %d řádků skriptu") % (ln, int(col) + 1, len(lines)))
+
+    def _highlight(self):
+        ed = self.editor
+        for tag in ("comment", "keyword", "func", "const", "number"):
+            ed.tag_remove(tag, "1.0", "end")
+        for ln, line in enumerate(ed.get("1.0", "end-1c").split("\n"), 1):
+            semi = line.find(";")
+            code = line if semi < 0 else line[:semi]
+            if semi >= 0:
+                ed.tag_add("comment", "%d.%d" % (ln, semi), "%d.%d" % (ln, len(line)))
+            for m in re.finditer(r"\b0[xX][0-9A-Fa-f]+\b|\b\d+\b|\b[A-Z_][A-Z_0-9]*\b", code):
+                w = m.group(0)
+                tag = ("number" if w[0].isdigit() else "keyword" if w in KEYWORDS else
+                       "func" if w in FUNCS else "const" if w in CONSTS else None)
+                if tag:
+                    ed.tag_add(tag, "%d.%d" % (ln, m.start()), "%d.%d" % (ln, m.end()))
+
+    def upload_script(self, text=None):
+        """Nahraje skript do MCU. Vraci True pri uspechu."""
+        if not self.link.connected:
+            self.error(_("Nejdřív se připojte k MCU."))
+            return False
+        text = self.script_text() if text is None else text
+        lines, offset = prepare_script(text)
+        if not any(l.strip() and not l.strip().startswith(";") for l in lines):
+            self.error(_("Skript je prázdný."))
+            return False
+        self.editor.tag_remove("errline", "1.0", "end")
+        try:
+            ok, out = self.link.upload(lines)
+        except LinkError as e:
+            self.on_link_error(str(e))
+            return False
+        if ok:
+            self.last_error = ""
+            self.script_err_var.set("")
+            info = next((l for l in out if l.startswith("PROG ")), "OK")
+            self.info(_("Skript nahrán a spuštěn: ") + info)
+            self._save_history(text)
+            self.refresh()
+            return True
+        err = next((l for l in out if l.startswith("ERR")), "ERR")
+        self.last_error = err
+        self.script_err_var.set("MCU: " + err)
+        m = re.search(r"line (\d+)", err)
+        if m:
+            ln = int(m.group(1)) + offset
+            self.editor.tag_add("errline", "%d.0" % ln, "%d.0 lineend+1c" % ln)
+            self.editor.see("%d.0" % ln)
+        self.info(_("Skript nebyl přijat (původní skript v MCU zůstal)."))
+        return False
+
+    def _save_history(self, text):
+        try:
+            HIST_DIR.mkdir(parents=True, exist_ok=True)
+            (HIST_DIR / (datetime.datetime.now().strftime("%Y%m%d_%H%M%S") + ".txt")).write_text(text, encoding="utf-8")
+        except OSError:
+            pass
+
+    def script_status(self):
+        ok, lines = self.send("PROG STATUS")
+        self.script_status_var.set("  ".join(l for l in lines if l != "OK"))
+
+    def script_clear(self):
+        if self.headless or messagebox.askyesno(_("Smazat skript"), _("Smazat uložený skript v MCU (vrátí se ohňostroj)?")):
+            if self.send("PROG CLEAR")[0]:
+                self.info(_("Skript smazán, v MCU je opět výchozí ohňostroj."))
+
+    # ---------------------------------------------------------------- zalozka AI
+    def _build_ai_tab(self):
+        t = self.tab_ai = ttk.Frame(self.nb)
+        top = ttk.LabelFrame(t, text=_("1) Sestavení promptu pro AI chat (ChatGPT, Claude, Gemini…)"))
+        top.pack(fill="both", expand=True, padx=6, pady=6)
+        opts = ttk.Frame(top)
+        opts.pack(fill="x", padx=6, pady=4)
+        self.ai_opts = {}
+        for n, (key, label, default) in enumerate((("basic", _("Základní návod z MCU (HELP AI)"), True),
+                                                   ("adv", _("Pokročilý návod a doporučené postupy"), True),
+                                                   ("examples", _("Ověřené ukázkové skripty"), True),
+                                                   ("device", _("Údaje o pásku (počet LED…)"), True),
+                                                   ("script", _("Skript z editoru (pro úpravu)"), False),
+                                                   ("error", _("Poslední chybu z MCU"), False))):
+            v = tk.BooleanVar(value=default)
+            self.ai_opts[key] = v
+            ttk.Checkbutton(opts, text=label, variable=v).grid(row=n // 3, column=n % 3, sticky="w", padx=8, pady=1)
+        ttk.Label(top, text=_("Co má efekt dělat (česky nebo anglicky):")).pack(anchor="w", padx=8)
+        self.ai_task = tk.Text(top, height=4, wrap="word", font=("Segoe UI", 11))
+        self.ai_task.pack(fill="x", padx=8, pady=4)
+        self.ai_task.insert("1.0", _("Vytvoř efekt: "))
+        b = ttk.Frame(top)
+        b.pack(fill="x", padx=8, pady=2)
+        ttk.Button(b, text=_("Sestavit prompt a zkopírovat do schránky"), command=self.ai_build_copy).pack(side="left")
+        ttk.Button(b, text=_("Uložit prompt do souboru…"), command=self.ai_save_prompt).pack(side="left", padx=6)
+        self.ai_info = tk.StringVar(value="")
+        ttk.Label(b, textvariable=self.ai_info).pack(side="left", padx=10)
+        self.ai_out = tk.Text(top, height=10, wrap="word", font=("Consolas", 9), state="disabled")
+        self.ai_out.pack(fill="both", expand=True, padx=8, pady=6)
+
+        rep = ttk.LabelFrame(t, text=_("2) Odpověď AI – vložte sem celý text (blok ``` se rozpozná automaticky)"))
+        rep.pack(fill="both", expand=True, padx=6, pady=(0, 6))
+        self.ai_reply = tk.Text(rep, height=9, wrap="none", font=("Consolas", 10))
+        self.ai_reply.pack(fill="both", expand=True, padx=8, pady=4)
+        rb = ttk.Frame(rep)
+        rb.pack(fill="x", padx=8, pady=(0, 6))
+        ttk.Button(rb, text=_("Vložit schránku"), command=self.ai_paste).pack(side="left")
+        ttk.Button(rb, text=_("Do editoru skriptu"), command=lambda: self.ai_to_editor(False)).pack(side="left", padx=6)
+        ttk.Button(rb, text=_("Nahrát přímo do MCU"), command=lambda: self.ai_to_editor(True)).pack(side="left")
+
+    def build_prompt(self, task=None):
+        o = {k: v.get() for k, v in self.ai_opts.items()}
+        task = (task if task is not None else self.ai_task.get("1.0", "end-1c")).strip()
+        parts = [AI_INTRO]
+        if o["basic"]:
+            parts.append("======== CONTROLLER LANGUAGE GUIDE (basic) ========\n" + self.basic_guide().strip())
+        if o["adv"] and ADV_GUIDE.exists():
+            parts.append(ADV_GUIDE.read_text(encoding="utf-8").strip())
+        if o["examples"] and EXAMPLES_DIR.exists():
+            ex = []
+            for p in sorted(EXAMPLES_DIR.glob("*.txt")):
+                ex.append("--- EXAMPLE: %s ---\nPROG BEGIN\n%s\nPROG END" % (p.stem, p.read_text(encoding="utf-8").rstrip()))
+            if ex:
+                parts.append("\n\n".join(ex))
+        if o["device"]:
+            m = self.model
+            ctx = ["======== THIS USER'S CONTROLLER ========",
+                   "LED count N = %s (the strip is 1-D; index 0 is the start)." % m.get("leds", "unknown")]
+            if m.get("fx"):
+                ctx.append("Existing built-in effects: " + ", ".join(v["name"] for _, v in sorted(m["fx"].items())) +
+                           ". The user wants NEW behaviour, not a copy of these.")
+            parts.append("\n".join(ctx))
+        if o["script"] and self.script_text().strip():
+            parts.append("======== CURRENT SCRIPT IN THE EDITOR (modify it if the request says so) ========\n"
+                         "PROG BEGIN\n" + "\n".join(prepare_script(self.script_text())[0]) + "\nPROG END")
+        if o["error"] and self.last_error:
+            parts.append("======== LAST ERROR REPORTED BY THE CONTROLLER ========\n" + self.last_error)
+        parts.append("======== USER REQUEST ========\n" + task)
+        return "\n\n".join(parts) + "\n"
+
+    def ai_build_copy(self):
+        prompt = self.build_prompt()
+        self.ai_out.configure(state="normal")
+        self.ai_out.delete("1.0", "end")
+        self.ai_out.insert("1.0", prompt)
+        self.ai_out.configure(state="disabled")
+        self.clipboard_clear()
+        self.clipboard_append(prompt)
+        self.ai_info.set(_("Zkopírováno: %d znaků (≈ %d tokenů). Vložte do AI chatu.") % (len(prompt), len(prompt) // 4))
+        return prompt
+
+    def ai_save_prompt(self):
+        p = filedialog.asksaveasfilename(title=_("Uložit prompt"), defaultextension=".txt", filetypes=[("Text", "*.txt")])
+        if p:
+            Path(p).write_text(self.build_prompt(), encoding="utf-8")
+            self.info(_("Prompt uložen: ") + p)
+
+    def ai_paste(self):
+        try:
+            self.ai_reply.delete("1.0", "end")
+            self.ai_reply.insert("1.0", self.clipboard_get())
+        except tk.TclError:
+            self.info(_("Schránka je prázdná."))
+
+    def ai_to_editor(self, upload):
+        raw = self.ai_reply.get("1.0", "end-1c")
+        if not raw.strip():
+            self.error(_("Vložte nejdřív odpověď AI."))
+            return False
+        code = extract_script(raw)
+        lines, _ = prepare_script(code)
+        self.script_set("\n".join(lines))
+        self.nb.select(self.tab_script)
+        if upload:
+            return self.upload_script()
+        self.info(_("Skript vložen do editoru. Nahrajte ho tlačítkem / F5."))
+        return True
+
+    # ---------------------------------------------------------------- zalozka SOUBORY
+    def _build_files_tab(self):
+        t = self.tab_files = ttk.Frame(self.nb)
+        f = ttk.LabelFrame(t, text=_("Paměť MCU"))
+        f.pack(fill="x", padx=6, pady=6)
+        ttk.Button(f, text=_("Načíst nastavení z MCU"), command=self.mem_read).pack(side="left", padx=6, pady=6)
+        ttk.Button(f, text=_("Uložit do paměti MCU (SAVE)"), command=self.do_save).pack(side="left")
+        ttk.Button(f, text=_("Tovární nastavení"), command=self.do_reset).pack(side="left", padx=6)
+        g = ttk.LabelFrame(t, text=_("Soubory"))
+        g.pack(fill="x", padx=6, pady=6)
+        ttk.Button(g, text=_("Uložit projekt do souboru…"), command=self.project_save).pack(side="left", padx=6, pady=6)
+        ttk.Button(g, text=_("Načíst projekt ze souboru a poslat do MCU…"), command=self.project_load).pack(side="left")
+        ttk.Button(g, text=_("Exportovat jako příkazy (.txt)…"), command=self.commands_export).pack(side="left", padx=6)
+        ttk.Button(g, text=_("Složka s historií skriptů"), command=self.open_history).pack(side="right", padx=6)
+        note = (_("Projekt (.json) obsahuje nastavení všech efektů, paletu, jas, počet LED, proudový limit a "
+                "SKRIPT z editoru.\nMCU si pamatuje jen přeložený skript (bez zdrojového textu), proto GUI ukládá "
+                "každý nahraný skript do složky historie a zdroj patří do projektu."))
+        ttk.Label(t, text=note, wraplength=900, justify="left").pack(anchor="w", padx=10, pady=4)
+        self.mem_text = tk.Text(t, height=18, font=("Consolas", 10), state="disabled")
+        self.mem_text.pack(fill="both", expand=True, padx=6, pady=6)
+
+    def mem_summary(self, m):
+        out = [_("Jas: %s   LED: %s   Proudový limit: %s mA   Aktivní efekt: %s") % (
+            m.get("bright"), m.get("leds"), m.get("curlimit"), m.get("fx", {}).get(m.get("mode"), {}).get("name"))]
+        for i, fx in sorted(m.get("fx", {}).items()):
+            out.append("  %d %-11s SPEED=%-3d HUE=%-3d SAT=%-3d" % (i, fx["name"], fx["speed"], fx["hue"], fx["sat"]))
+        out.append("Paleta: " + " ".join(m.get("pal", [])))
+        return "\n".join(out)
+
+    def mem_show(self, text):
+        self.mem_text.configure(state="normal")
+        self.mem_text.delete("1.0", "end")
+        self.mem_text.insert("1.0", text)
+        self.mem_text.configure(state="disabled")
+
+    def mem_read(self):
+        self.refresh()
+        self.mem_show(self.mem_summary(self.model))
+        self.info(_("Nastavení přečteno z MCU."))
+
+    def project_dict(self):
+        m = self.model
+        return {
+            "format": "ws2812-project", "version": 1,
+            "saved": datetime.datetime.now().isoformat(timespec="seconds"),
+            "settings": {
+                "mode": m.get("mode"), "bright": m.get("bright"), "leds": m.get("leds"),
+                "curlimit": m.get("curlimit"),
+                "fx": {str(i): {k: v for k, v in fx.items()} for i, fx in m.get("fx", {}).items()},
+                "pal": m.get("pal"),
+            },
+            "script": self.script_text(),
+        }
+
+    def project_save(self, path=None):
+        path = path or filedialog.asksaveasfilename(title=_("Uložit projekt"), defaultextension=".json",
+                                                    filetypes=[("Projekt WS2812", "*.json")])
+        if path:
+            Path(path).write_text(json.dumps(self.project_dict(), indent=2, ensure_ascii=False), encoding="utf-8")
+            self.info(_("Projekt uložen: ") + path)
+        return path
+
+    def apply_settings(self, s):
+        """Posle nastaveni z projektu do MCU. Vraci pocet neuspesnych prikazu."""
+        cmds = []
+        if s.get("leds"):
+            cmds.append("LEDS %d" % s["leds"])
+        if s.get("bright") is not None:
+            cmds.append("BRIGHT %d" % s["bright"])
+        if s.get("curlimit") is not None:
+            cmds.append("CURRLIMIT %d" % s["curlimit"])
+        for i, fx in sorted(s.get("fx", {}).items(), key=lambda kv: int(kv[0])):
+            cmds += ["SPEED %d %s" % (fx["speed"], i), "HUE %d %s" % (fx["hue"], i), "SAT %d %s" % (fx["sat"], i)]
+        for i, h in enumerate(s.get("pal") or []):
+            if h:
+                cmds.append("PAL %d %s" % (i, h))
+        if s.get("mode") is not None:
+            cmds.append("MODE %d" % s["mode"])
+        bad = 0
+        for c in cmds:
+            if not self.send(c, quiet=True)[0]:
+                bad += 1
+                self.log("!", _("příkaz selhal: ") + c)
+        return bad
+
+    def project_load(self, path=None, upload=None):
+        path = path or filedialog.askopenfilename(title=_("Načíst projekt"), filetypes=[("Projekt WS2812", "*.json")])
+        if not path:
+            return False
+        try:
+            d = json.loads(Path(path).read_text(encoding="utf-8"))
+            if d.get("format") != "ws2812-project":
+                raise ValueError(_("Soubor není projekt WS2812."))
+        except (OSError, ValueError) as e:
+            self.error(_("Projekt nelze načíst: %s") % e)
+            return False
+        bad = self.apply_settings(d.get("settings", {}))
+        script = d.get("script", "")
+        if script.strip():
+            self.script_set(script)
+            if upload is None:
+                upload = self.headless or messagebox.askyesno(_("Skript"), _("Projekt obsahuje skript. Nahrát ho také do MCU?"))
+            if upload:
+                self.upload_script()
+        self.send("SAVE")
+        self.refresh()
+        self.info(_("Projekt načten a poslán do MCU (%d chyb).") % bad)
+        return bad == 0
+
+    def commands_export(self):
+        p = filedialog.asksaveasfilename(title=_("Export příkazů"), defaultextension=".txt", filetypes=[("Text", "*.txt")])
+        if not p:
+            return
+        m = self.model
+        lines = [_("; Příkazy pro terminál MCU (vložit po jednom řádku)"), "LEDS %s" % m.get("leds"),
+                 "BRIGHT %s" % m.get("bright"), "CURRLIMIT %s" % m.get("curlimit")]
+        for i, fx in sorted(m.get("fx", {}).items()):
+            lines += ["SPEED %d %d" % (fx["speed"], i), "HUE %d %d" % (fx["hue"], i), "SAT %d %d" % (fx["sat"], i)]
+        lines += ["PAL %d %s" % (i, h) for i, h in enumerate(m.get("pal", [])) if h]
+        lines += ["MODE %s" % m.get("mode"), "SAVE"]
+        Path(p).write_text("\n".join(lines) + "\n", encoding="utf-8")
+        self.info(_("Příkazy uloženy: ") + p)
+
+    def open_history(self):
+        HIST_DIR.mkdir(parents=True, exist_ok=True)
+        try:
+            os.startfile(str(HIST_DIR))      # Windows
+        except AttributeError:
+            self.info("Historie: " + str(HIST_DIR))
+
+    # ---------------------------------------------------------------- zalozka ADALIGHT
+    # ---------------------------------------------------------------- tab ABOUT
+    def _build_about_tab(self):
+        t = self.tab_about = ttk.Frame(self.nb)
+        box = ttk.Frame(t)
+        box.pack(anchor="nw", padx=24, pady=18, fill="x")
+        big, norm = ("Segoe UI", 21, "bold"), ("Segoe UI", 11)
+        ttk.Label(box, text=APP_NAME, font=big).pack(anchor="w")
+        ttk.Label(box, text=_("Verze GUI: %s") % APP_VERSION, font=norm).pack(anchor="w", pady=(8, 0))
+        self.fw_var = tk.StringVar(value=_("Verze firmwaru: nepřipojeno"))
+        ttk.Label(box, textvariable=self.fw_var, font=norm).pack(anchor="w")
+        ttk.Label(box, text=_("Autor: %s") % APP_AUTHOR, font=norm).pack(anchor="w", pady=(10, 0))
+        row = ttk.Frame(box)
+        row.pack(anchor="w")
+        ttk.Label(row, text=_("Stránka projektu:"), font=norm).pack(side="left")
+        link = tk.Label(row, text=APP_URL, fg="#0645ad", cursor="hand2", font=("Segoe UI", 11, "underline"))
+        link.pack(side="left", padx=6)
+        link.bind("<Button-1>", lambda e: webbrowser.open(APP_URL))
+        ttk.Label(box, text=_("Licence"), font=("Segoe UI", 13, "bold")).pack(anchor="w", pady=(18, 2))
+        ttk.Label(box, justify="left", wraplength=880, font=norm,
+                  text=_("Volná licence (MIT) s podmínkou uvedení původu.\n"
+                         "Software můžete zdarma používat, kopírovat, upravovat a šířit, i komerčně. V každém forku, "
+                         "úpravě nebo odvozeném díle (zdrojový kód i binární podoba) musí být uveden původní software "
+                         "„%s“, jeho autor %s a odkaz na projekt %s – v dokumentaci (README) i v informacích o programu "
+                         "(záložka „O programu“, příkaz VERSION).\n"
+                         "Software je poskytován „tak jak je“, bez jakékoli záruky.")
+                  % (APP_NAME, APP_AUTHOR, APP_URL)).pack(anchor="w")
+        btns = ttk.Frame(box)
+        btns.pack(anchor="w", pady=12)
+        ttk.Button(btns, text=_("Celé znění licence"), command=self.show_license).pack(side="left")
+        ttk.Button(btns, text=_("Zkopírovat text s uvedením původu"), command=self.copy_attribution).pack(side="left", padx=8)
+        ttk.Button(btns, text=_("Otevřít stránku projektu"), command=lambda: webbrowser.open(APP_URL)).pack(side="left")
+        ttk.Label(box, justify="left", wraplength=880, font=("Segoe UI", 10),
+                  text=_("Použité komponenty: Python + tkinter, pyserial (GUI); PlatformIO, STM32duino / Arduino core pro STM32 (firmware).")
+                  ).pack(anchor="w", pady=(10, 0))
+
+    def copy_attribution(self):
+        self.clipboard_clear()
+        self.clipboard_append(ATTRIBUTION)
+        self.info(_("Zkopírováno: ") + ATTRIBUTION)
+
+    def show_license(self):
+        try:
+            text = LICENSE_FILE.read_text(encoding="utf-8")
+        except OSError:
+            text = "%s v%s\nCopyright (c) 2026 %s\n%s\n\nMIT License with attribution requirement (the LICENSE file was not found next to the program)." % (
+                APP_NAME, APP_VERSION, APP_AUTHOR, APP_URL)
+        win = tk.Toplevel(self)
+        win.title(_("Licence"))
+        win.geometry("760x560")
+        txt = tk.Text(win, wrap="word", font=("Consolas", 10))
+        txt.insert("1.0", text)
+        txt.configure(state="disabled")
+        txt.pack(fill="both", expand=True)
+
+    def _build_ada_tab(self):
+        t = self.tab_ada = ttk.Frame(self.nb)
+        txt = (
+            _("USB režim Adalight\n\n"
+            "MCU rozumí protokolu Adalight (rámec: 'Ada', počet LED-1 jako dva bajty, kontrolní bajt, RGB data). "
+            "Jakmile dorazí rámec, má obraz z PC přednost před efekty; 30 s bez rámců = zpět k efektu. "
+            "Jas se bere z PC programu (MCU nepřidává svůj jas), proudový limit platí vždy.\n\n"
+            "Zapojení do OpenRGB (nebo Hyperion, Prismatik…):\n"
+            "  1. V tomto GUI klikněte na „Odpojit“ (port může používat jen jeden program).\n"
+            "  2. V OpenRGB otevřete nastavení sériových zařízení (Adalight / Serial devices) a přidejte zařízení:\n"
+            "     port = COM port MCU, rychlost = 115200 (u USB CDC nezáleží), počet LED = počet LED v MCU.\n"
+            "  3. Spusťte hledání zařízení – pásek se objeví jako nové zařízení a lze mu nastavit barvu/efekt.\n"
+            "  4. Po zavření OpenRGB se po 30 s vrátí na vlastní efekt (nebo v GUI: Adalight vypnout/zapnout).\n\n"
+            "Test z tohoto GUI pošle 6 s duhovou animaci přes Adalight (ověří, že příjem funguje).")
+        )
+        ttk.Label(t, text=txt, wraplength=900, justify="left").pack(anchor="w", padx=12, pady=10)
+        row = ttk.Frame(t)
+        row.pack(fill="x", padx=12, pady=4)
+        self.ada_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(row, text=_("Příjem Adalight zapnut"), variable=self.ada_var, command=self.apply_ada).pack(side="left")
+        ttk.Button(row, text=_("Test: duha přes Adalight"), command=self.ada_test_start).pack(side="left", padx=14)
+        ttk.Button(row, text=_("Zastavit test"), command=self.ada_test_stop).pack(side="left")
+        ttk.Button(row, text="Odpojit od portu (uvolnit pro OpenRGB)", command=self.disconnect).pack(side="right")
+        self.ada_status_var = tk.StringVar(value="")
+        ttk.Label(t, textvariable=self.ada_status_var).pack(anchor="w", padx=12, pady=8)
+
+    def apply_ada(self):
+        if not self._updating:
+            self.send("ADALIGHT %d" % (1 if self.ada_var.get() else 0))
+
+    @staticmethod
+    def ada_frame(colors):
+        n = len(colors)
+        c = n - 1
+        hi, lo = c >> 8, c & 255
+        body = bytearray()
+        for r, g, b in colors:
+            body += bytes((r, g, b))
+        return b"Ada" + bytes((hi, lo, hi ^ lo ^ 0x55)) + bytes(body)
+
+    def ada_test_start(self):
+        if not self.link.connected:
+            self.error(_("Nejdřív se připojte k MCU."))
+            return
+        self.send("ADALIGHT 1")
+        self._ada_running = True
+        self._ada_t0 = time.time()
+        self._ada_tick()
+
+    def _ada_tick(self):
+        if not self._ada_running or not self.link.connected:
+            return
+        t = time.time() - self._ada_t0
+        if t > 6:
+            self.ada_test_stop()
+            return
+        n = self.model.get("leds", 30)
+        cols = []
+        for i in range(n):
+            r, g, b = colorsys.hsv_to_rgb(((i / n) + t * 0.25) % 1.0, 1.0, 1.0)
+            cols.append((int(r * 255), int(g * 255), int(b * 255)))
+        try:
+            self.link.write_raw(self.ada_frame(cols))
+        except LinkError as e:
+            self.on_link_error(str(e))
+            self._ada_running = False
+            return
+        self.draw_preview(["%02x%02x%02x" % c for c in cols])
+        self.after(33, self._ada_tick)
+
+    def ada_test_stop(self):
+        if self._ada_running:
+            self._ada_running = False
+            if self.link.connected:
+                time.sleep(0.1)
+                self.link.ser.reset_input_buffer()
+                self.send("ADALIGHT 0")      # okamzity navrat k efektum
+                self.send("ADALIGHT 1")
+                self.info(_("Test Adalight dokončen."))
+
+    # ---------------------------------------------------------------- zalozka KONZOLE
+    def _build_console_tab(self):
+        t = self.tab_console = ttk.Frame(self.nb)
+        self.console = tk.Text(t, font=("Consolas", 10), state="disabled", wrap="none", background="#101418",
+                               foreground="#d8e0e8")
+        sb = ttk.Scrollbar(t, command=self.console.yview)
+        self.console.configure(yscrollcommand=sb.set)
+        row = ttk.Frame(t)
+        row.pack(side="bottom", fill="x", padx=6, pady=6)
+        self.cmd_var = tk.StringVar()
+        e = ttk.Entry(row, textvariable=self.cmd_var)
+        e.pack(side="left", fill="x", expand=True)
+        e.bind("<Return>", lambda ev: self.console_send())
+        ttk.Button(row, text=_("Poslat"), command=self.console_send).pack(side="left", padx=4)
+        ttk.Button(row, text="HELP", command=lambda: self.console_send("HELP")).pack(side="left")
+        ttk.Button(row, text="HELP AI", command=lambda: self.console_send("HELP AI")).pack(side="left", padx=4)
+        ttk.Button(row, text="GET", command=lambda: self.console_send("GET")).pack(side="left")
+        sb.pack(side="right", fill="y")
+        self.console.pack(side="left", fill="both", expand=True)
+
+    def console_send(self, text=None):
+        text = (text or self.cmd_var.get()).strip()
+        if not text:
+            return
+        self.cmd_var.set("")
+        self.send(text, total_timeout=10)
+
+
+# --------------------------------------------------------------------------------------
+# Samotest a export navodu
+# --------------------------------------------------------------------------------------
+def run_selftest(port):
+    import tempfile
+    app = App(headless=True)
+    ok_all = True
+
+    def check(name, cond, extra=""):
+        nonlocal ok_all
+        ok_all &= bool(cond)
+        print(("PASS  " if cond else "FAIL  ") + name + ((" - " + str(extra)) if extra else ""))
+
+    app.refresh_ports()
+    check("port nalezen", port or app.selected_port(), port or app.selected_port())
+    check("pripojeni", app.connect(port or app.selected_port()))
+    app.update()
+    m0 = json.loads(json.dumps(app.model))
+    check("GET parsovani", m0.get("leds") and len(m0["fx"]) >= 8 and all(m0["pal"]), "%s LED, %d efektu" % (m0.get("leds"), len(m0["fx"])))
+
+    # ovladani
+    app.bright_s.set(77)
+    app.apply_bright()
+    app.refresh()
+    check("jas", app.model["bright"] == 77, app.model["bright"])
+    app.fx_list.selection_clear(0, "end")
+    app.fx_list.selection_set(1)
+    app.on_fx_select()
+    app.refresh()
+    check("zmena efektu", app.model["mode"] == 1, app.model["mode"])
+    app.speed_s.set(55)
+    app.apply_param()
+    app.refresh()
+    check("rychlost efektu", app.model["fx"][1]["speed"] == 55, app.model["fx"][1]["speed"])
+    app.set_palette(0, "FF8000")
+    check("paleta", app.model["pal"][0] == "FF8000")
+
+    # nahled
+    ok, lines = app.send("PIXELS", quiet=True)
+    check("nahled PIXELS", ok and lines[0].startswith("PIXELS") and len(lines[0].split()) - 1 == app.model["leds"])
+
+    # skript: ukazky + chyba + AI odpoved
+    for p in sorted(EXAMPLES_DIR.glob("*.txt")):
+        app.script_set(p.read_text(encoding="utf-8"))
+        check("nahrani prikladu " + p.stem, app.upload_script(), app.status_var_bottom.get())
+    app.script_set("; test chyby\nx = 1\ny = foo + 2\nFILL 0,0,0\n")
+    check("chyba skriptu odmitnuta", not app.upload_script())
+    check("chyba hlasi radek", "line 3" in app.last_error, app.last_error)
+    check("radek zvyraznen", app.editor.tag_ranges("errline") != ())
+    reply = "Tady je efekt:\n```\nPROG BEGIN\n; ai\nFOR i = 0 TO N - 1\n  PIXH i, 85, 255, 60\nEND\nPROG END\n```\nVysvetleni..."
+    app.ai_reply.insert("1.0", reply)
+    check("odpoved AI -> MCU", app.ai_to_editor(True))
+    check("editor po vlozeni AI", app.script_text().startswith("; ai"), app.script_text()[:20])
+
+    # AI prompt
+    app.ai_task.delete("1.0", "end")
+    app.ai_task.insert("1.0", "Udelej pomale modre vlny")
+    prompt = app.build_prompt()
+    check("AI prompt obsahuje navody", "LED EFFECT SCRIPT GUIDE" in prompt and "ADVANCED GUIDE" in prompt
+          and "EXAMPLE: comet" in prompt and "USER REQUEST" in prompt and "pomale modre vlny" in prompt, "%d znaku" % len(prompt))
+
+    # soubory
+    tmp = Path(tempfile.gettempdir()) / "ws2812_selftest.json"
+    app.refresh()
+    app.project_save(str(tmp))
+    app.send("BRIGHT 33", quiet=True)
+    check("projekt nacten", app.project_load(str(tmp), upload=False))
+    check("projekt obnovil jas", app.model["bright"] == 77, app.model["bright"])
+    d = json.loads(tmp.read_text(encoding="utf-8"))
+    check("projekt obsahuje skript", d["format"] == "ws2812-project" and "PROG" not in d["script"][:5] and d["script"].strip())
+
+    # Adalight
+    app.send("ADALIGHT 1")
+    app._ada_running = True
+    n = app.model["leds"]
+    app.link.write_raw(app.ada_frame([(255, 0, 0)] * n))
+    time.sleep(0.2)
+    ok, lines = app.send("PIXELS", quiet=True)
+    check("Adalight snimek prijat", ok and lines[0].split()[1] == "FF0000", lines[0][:30])
+    app._ada_running = False
+    app.send("ADALIGHT 0")
+    app.send("ADALIGHT 1")
+
+    # obnova puvodniho stavu
+    app.apply_settings({"leds": m0["leds"], "bright": m0["bright"], "curlimit": m0["curlimit"],
+                        "fx": {str(i): v for i, v in m0["fx"].items()}, "pal": m0["pal"], "mode": m0["mode"]})
+    app.send("PROG DEMO FIREWORKS")
+    app.send("MODE %d" % m0["mode"])
+    app.send("SAVE")
+    app.refresh()
+    check("obnoven puvodni stav", app.model["bright"] == m0["bright"] and app.model["mode"] == m0["mode"])
+    # language switching keeps the editor text and the connection
+    before = app.script_text()
+    old_lang = LANG
+    app.change_language("cs")
+    check("language cs", app.nb.tab(app.tab_control, "text") == "Ovládání", app.nb.tab(app.tab_control, "text"))
+    app.change_language("en")
+    check("language en", app.nb.tab(app.tab_control, "text") == "Control", app.nb.tab(app.tab_control, "text"))
+    check("script kept after language change", app.script_text().strip() == before.strip())
+    check("connection kept after language change", app.link.connected)
+    app.refresh()
+    check("about tab shows the firmware version", "1.0.0" in app.fw_var.get(), app.fw_var.get())
+    check("about tab exists", app.nb.tab(app.tab_about, "text") == "About", app.nb.tab(app.tab_about, "text"))
+    app.change_language(old_lang)
+    app.on_close()
+    print("SELFTEST " + ("OK" if ok_all else "SELHAL"))
+    return 0 if ok_all else 1
+
+
+def export_ai_guide(path):
+    """Complete AI guide without a connection (docs/help_ai.txt + advanced guide + examples)."""
+    parts = [AI_INTRO, "======== CONTROLLER LANGUAGE GUIDE (basic) ========\n" + BASIC_FALLBACK.read_text(encoding="utf-8").strip(),
+             ADV_GUIDE.read_text(encoding="utf-8").strip()]
+    for p in sorted(EXAMPLES_DIR.glob("*.txt")):
+        parts.append("--- EXAMPLE: %s ---\nPROG BEGIN\n%s\nPROG END" % (p.stem, p.read_text(encoding="utf-8").rstrip()))
+    parts.append("======== USER REQUEST ========\n(describe the effect you want here)")
+    Path(path).write_text("\n\n".join(parts) + "\n", encoding="utf-8")
+    print("Saved:", path)
+
+
+if __name__ == "__main__":
+    if "--version" in sys.argv:
+        print("%s GUI v%s" % (APP_NAME, APP_VERSION))
+        sys.exit(0)
+    if "--lang" in sys.argv:
+        set_language(sys.argv[sys.argv.index("--lang") + 1])
+    try:                                    # sharp text on high-DPI displays (Windows)
+        import ctypes
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        pass
+    if "--export-ai-guide" in sys.argv:
+        export_ai_guide(sys.argv[sys.argv.index("--export-ai-guide") + 1])
+        sys.exit(0)
+    if "--selftest" in sys.argv:
+        i = sys.argv.index("--selftest")
+        sys.exit(run_selftest(sys.argv[i + 1] if len(sys.argv) > i + 1 else None))
+    App().mainloop()

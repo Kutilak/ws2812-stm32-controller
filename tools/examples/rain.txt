@@ -1,0 +1,23 @@
+; RAIN - blue drops fall along the strip (from the end to the start) leaving a short trail
+; Array M: 6 drops x 2 values: M[2k] = position (1/256 LED), M[2k+1] = speed (0 = drop does not exist)
+d = MIN(DT, 50) * SPEED / 128
+FADE MAX(0, 256 - d * 10 / 4)
+FOR k = 0 TO 5
+  s = k * 2
+  IF M[s + 1] == 0
+    IF RAND(1000) < d
+      M[s] = (N - 1) * 256
+      M[s + 1] = N * 256 * (40 + RAND(60)) / 100
+    END
+  ELSE
+    M[s] = M[s] - M[s + 1] * d / 1000
+    IF M[s] <= 0
+      M[s + 1] = 0
+    ELSE
+      i = M[s] >> 8
+      f = M[s] & 255
+      ADDH i, 160, 200, 255 - f
+      ADDH i + 1, 160, 200, f
+    END
+  END
+END

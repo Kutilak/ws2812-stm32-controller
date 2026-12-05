@@ -1,0 +1,10 @@
+; BREATHE - the whole strip smoothly "breathes" in one colour (HUE/SAT = colour, SPEED = rate)
+; M[0] = time in ms (period 6400 ms at SPEED 128)
+d = MIN(DT, 50) * SPEED / 128
+M[0] = (M[0] + d) % 6400
+x = M[0] * 256 / 6400
+v = (SIN(x - 64) + 256) * 255 / 512
+v = v * v / 255
+FOR i = 0 TO N - 1
+  PIXH i, HUE, SAT, v
+END
