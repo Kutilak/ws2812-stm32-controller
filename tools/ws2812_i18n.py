@@ -205,8 +205,10 @@ EN = {
     "Lampička (tlačítko PB11)": "Lamp (button PB11)",
     "Stav:": "State:",
     "Barva…": "Colour…",
-    "Teplota bílé [K]": "White temperature [K]",
-    "Jas kroku %d [%%]": "Step %d brightness [%%]",
+    "Krok %d": "Step %d",
+    "Teplota všech kroků:": "Temperature of all steps:",
+    "Teplota [K]": "Temperature [K]",
+    "Jas [%]": "Brightness [%]",
     "Vyp": "Off",
     "(teplá bílá, plynulý přechod 1 s; hardwarové tlačítko PB11)": "(warm white, 1 s fades; hardware button on PB11)",
 }

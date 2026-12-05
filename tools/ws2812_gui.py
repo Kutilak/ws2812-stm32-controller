@@ -237,9 +237,9 @@ def parse_get(lines):
         if r:
             m["current"] = int(r.group(1))
             m["limiting"] = "LIMITING" in l
-        r = re.match(r"LAMPCOLOR=([0-9A-Fa-f]{6})", l)
+        r = re.match(r"LAMPCOLOR=([0-9A-Fa-f]{6}),([0-9A-Fa-f]{6}),([0-9A-Fa-f]{6})", l)
         if r:
-            m["lamp_rgb"] = r.group(1).upper()
+            m["lamp_rgb"] = [r.group(i).upper() for i in (1, 2, 3)]
         r = re.match(r"LAMPLEVELS=(\d+),(\d+),(\d+)", l)
         if r:
             m["lamp_pct"] = [int(r.group(i)) for i in (1, 2, 3)]
@@ -265,6 +265,27 @@ def parse_get(lines):
         if r:
             m["pal"][int(r.group(1))] = r.group(2).upper()
     return m
+
+
+LAMP_TABLE = [(1500, (255, 108, 0)), (2000, (255, 137, 14)), (2500, (255, 159, 70)), (3000, (255, 177, 110)),
+              (3500, (255, 193, 141)), (4000, (255, 206, 166)), (5000, (255, 228, 206)), (6500, (255, 254, 250))]
+
+
+def kelvin_rgb(k):
+    """White temperature -> RGB, the same piecewise-linear table as in the firmware."""
+    k = max(1500, min(6500, k))
+    i = 0
+    while i < 6 and k > LAMP_TABLE[i + 1][0]:
+        i += 1
+    (k0, c0), (k1, c1) = LAMP_TABLE[i], LAMP_TABLE[i + 1]
+    return tuple(int(c0[c] + int((c1[c] - c0[c]) * (k - k0) / (k1 - k0))) for c in range(3))
+
+
+def estimate_kelvin(hexc):
+    """Temperature (K) whose colour is (almost) the given RRGGBB, otherwise None (a custom colour)."""
+    rgb = tuple(int(hexc[i:i + 2], 16) for i in (0, 2, 4))
+    best = min(range(1500, 6501, 50), key=lambda k: sum((a - b) ** 2 for a, b in zip(kelvin_rgb(k), rgb)))
+    return best if sum((a - b) ** 2 for a, b in zip(kelvin_rgb(best), rgb)) <= 100 else None
 
 
 def hue_hex(h, s=255, v=255):
@@ -673,20 +694,27 @@ class App(tk.Tk):
                            command=lambda l=lvl: self.send("LAMP %d" % l))
             b.pack(side="left", padx=3)
             self.lamp_btns.append(b)
-        self.lamp_swatch = tk.Label(r1, text="        ", bg="#ff8c2d")
-        self.lamp_swatch.pack(side="left", padx=(18, 4))
-        ttk.Button(r1, text=_("Barva…"), command=self.choose_lamp_color).pack(side="left")
-        for k in (2700, 4000, 6000):
-            ttk.Button(r1, text="%d K" % k, width=7, command=lambda k=k: self.set_lamp_temp(k)).pack(side="left", padx=2)
-        self.lamp_temp_s = self._scale(lampf, _("Teplota bílé [K]"), 1500, 6500,
-                                       lambda v: None if self._updating else self.debounce("ltemp", self.apply_lamp_temp),
-                                       label_w=24, compact=True)
+        ttk.Label(r1, text=_("Teplota všech kroků:")).pack(side="left", padx=(18, 4))
+        for k in (2200, 2700, 4000, 6000):
+            ttk.Button(r1, text="%d K" % k, width=7, command=lambda k=k: self.set_lamp_temp(None, k)).pack(side="left", padx=2)
+        self.lamp_swatch, self.lamp_temp_s, self.lamp_pct_s = [], [], []
+        for i in range(3):
+            row = ttk.Frame(lampf)
+            row.pack(fill="x", padx=8, pady=2)
+            ttk.Label(row, text=_("Krok %d") % (i + 1), width=7).pack(side="left")
+            sw = tk.Label(row, text="      ", bg="#ff8c2d")
+            sw.pack(side="left", padx=4)
+            self.lamp_swatch.append(sw)
+            ttk.Button(row, text=_("Barva…"), width=8, command=lambda i=i: self.choose_lamp_color(i)).pack(side="left", padx=(0, 12))
+            self.lamp_temp_s.append(self._mini_scale(
+                row, _("Teplota [K]"), 1500, 6500, 190,
+                lambda v, i=i: None if self._updating else self.debounce("ltemp%d" % i, lambda i=i: self.apply_lamp_temp(i))))
+            self.lamp_pct_s.append(self._mini_scale(
+                row, _("Jas [%]"), 1, 100, 150, lambda v: self.debounce("lpct", self.apply_lamp_levels)))
         self._updating = True
-        self.lamp_temp_s.set(2700)
+        for ts in self.lamp_temp_s:
+            ts.set(2700)
         self._updating = False
-        self.lamp_pct_s = [self._scale(lampf, _("Jas kroku %d [%%]") % (i + 1), 1, 100,
-                                       lambda v: self.debounce("lpct", self.apply_lamp_levels),
-                                       label_w=24, compact=True) for i in range(3)]
 
         pal = ttk.LabelFrame(mid, text=_("Paleta (efekt Palette) – klikni na barvu"))
         pal.pack(fill="x", padx=6)
@@ -702,6 +730,20 @@ class App(tk.Tk):
         ttk.Button(act, text=_("Načíst z MCU"), command=self.do_load).pack(side="left", padx=6)
         ttk.Button(act, text=_("Tovární nastavení"), command=self.do_reset).pack(side="left")
         ttk.Button(act, text=_("Restart MCU"), command=self.do_reboot).pack(side="right")
+
+    def _mini_scale(self, parent, label, lo, hi, length, cmd):
+        """Small slider with a label on the left and the value on the right (several fit in one row)."""
+        ttk.Label(parent, text=label).pack(side="left")
+        val = tk.StringVar(value=str(lo))
+
+        def changed(v):
+            val.set(str(int(float(v))))
+            cmd(v)
+        sc = tk.Scale(parent, from_=lo, to=hi, orient="horizontal", length=length, showvalue=False, width=12,
+                      sliderlength=20, command=changed)
+        sc.pack(side="left", padx=4)
+        ttk.Label(parent, textvariable=val, width=5).pack(side="left", padx=(0, 10))
+        return sc
 
     def _scale(self, parent, label, lo, hi, cmd, label_w=18, compact=False):
         f = ttk.Frame(parent)
@@ -762,8 +804,11 @@ class App(tk.Tk):
                                 fg="#ffffff" if sum(int(h[j:j + 2], 16) for j in (0, 2, 4)) < 380 else "#000000")
             self.ada_var.set(bool(m.get("ada_on", True)))
             self.fw_var.set(_("Verze firmwaru: %s") % m.get("version", "?"))
-            if m.get("lamp_rgb"):
-                self.lamp_swatch.configure(bg="#" + m["lamp_rgb"])
+            for i, hexc in enumerate(m.get("lamp_rgb") or []):
+                self.lamp_swatch[i].configure(bg="#" + hexc)
+                k = estimate_kelvin(hexc)
+                if k:
+                    self.lamp_temp_s[i].set(k)
             if m.get("lamp_pct"):
                 for i, pct in enumerate(m["lamp_pct"]):
                     self.lamp_pct_s[i].set(pct)
@@ -840,24 +885,35 @@ class App(tk.Tk):
         if not self._updating:
             self.send("SAFE %d" % (1 if self.safe_var.get() else 0))
 
-    def choose_lamp_color(self):
-        cur = self.model.get("lamp_rgb") or "FF8C2D"
-        c = colorchooser.askcolor(color="#" + cur, title=_("Lampička (tlačítko PB11)"))
+    def choose_lamp_color(self, i):
+        cur = (self.model.get("lamp_rgb") or ["FF8C2D"] * 3)[i]
+        c = colorchooser.askcolor(color="#" + cur, title=_("Krok %d") % (i + 1))
         if c and c[1]:
-            self.send("LAMP COLOR %s" % c[1].lstrip("#").upper())
+            self.send("LAMP COLOR %s %d" % (c[1].lstrip("#").upper(), i + 1))
             self.refresh()
 
-    def set_lamp_temp(self, k):
+    def set_lamp_temp(self, i, k):
+        """Temperature k [K] for step i (0..2) or, with i = None, for all steps."""
         self._updating = True
-        self.lamp_temp_s.set(k)
+        for j, sc in enumerate(self.lamp_temp_s):
+            if i is None or j == i:
+                sc.set(k)
         self._updating = False
-        self.apply_lamp_temp()
+        if i is None:
+            if self.send("LAMP TEMP %d" % k)[0]:
+                self.refresh()
+        else:
+            self.apply_lamp_temp(i)
 
-    def apply_lamp_temp(self):
+    def apply_lamp_temp(self, i):
         if self._updating or not self.link.connected:
             return
-        if self.send("LAMP TEMP %d" % int(self.lamp_temp_s.get()), quiet=True)[0]:
-            self.refresh()
+        if self.send("LAMP TEMP %d %d" % (int(self.lamp_temp_s[i].get()), i + 1), quiet=True)[0]:
+            ok, lines = self.send("GET", quiet=True)          # only the swatches: do not fight the dragged slider
+            if ok:
+                self.model = parse_get(lines)
+                for j, hexc in enumerate(self.model.get("lamp_rgb") or []):
+                    self.lamp_swatch[j].configure(bg="#" + hexc)
 
     def apply_lamp_levels(self):
         if self._updating or not self.link.connected:
@@ -1568,17 +1624,22 @@ def run_selftest(port):
     app.send("LAMP 0")
     app.refresh()
     check("lampa vypnuta", app.model.get("lamp") == 0 and app.model.get("power") == 0, "%s/%s" % (app.model.get("lamp"), app.model.get("power")))
-    app.send("LAMP COLOR 112233")
+    app.send("LAMP COLOR 112233 2")
     app.lamp_pct_s[0].set(12)
     app.lamp_pct_s[1].set(33)
     app.lamp_pct_s[2].set(91)
     app.apply_lamp_levels()
     app.refresh()
-    check("lampa barva", app.model.get("lamp_rgb") == "112233", app.model.get("lamp_rgb"))
+    rgb = app.model.get("lamp_rgb")
+    check("lampa barva jen kroku 2", rgb[1] == "112233" and rgb[0] == rgb[2] == "FF8C2D", rgb)
     check("lampa jasy kroku", app.model.get("lamp_pct") == [12, 33, 91], app.model.get("lamp_pct"))
-    app.set_lamp_temp(2700)
+    app.set_lamp_temp(2, 2700)
     app.refresh()
-    check("lampa teplota 2700 K", app.model.get("lamp_rgb") == "FFA656", app.model.get("lamp_rgb"))
+    check("lampa teplota 2700 K (krok 3)", app.model["lamp_rgb"][2] == "FFA656", app.model["lamp_rgb"])
+    check("odhad teploty z barvy", estimate_kelvin("FFA656") == 2700 and estimate_kelvin("112233") is None)
+    app.set_lamp_temp(None, 4000)
+    app.refresh()
+    check("lampa teplota vsech kroku", app.model["lamp_rgb"] == ["FFCEA6"] * 3, app.model["lamp_rgb"])
     app.send("LAMP COLOR FF8C2D")
     app.send("LAMP LEVELS 5 20 70")
     app.refresh()

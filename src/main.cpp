@@ -62,8 +62,8 @@ uint32_t sleep_timer_remaining_s() {
 static bool    lampActive = false;
 static uint8_t lampLevel = 0;                              // 1..3 while active
 static uint8_t lampValue(uint8_t level) { return level ? (uint8_t)(g.lampPct[level - 1] * 255 / 100) : 0; }
-static uint8_t  curE = 0, curL = 0;                        // current weights: effect, lamp
-static uint8_t  fromE = 0, fromL = 0, toE = 0, toL = 0;    // fade start / target
+static uint8_t  curE = 0, curL[3] = { 0, 0, 0 };           // current output: effect weight, lamp colour
+static uint8_t  fromE = 0, fromL[3] = { 0, 0, 0 }, toE = 0, toL[3] = { 0, 0, 0 };   // fade start / target
 static uint32_t fadeT0 = 0;
 Rgb g_mix[MAX_LEDS];
 static Rgb* const mix = g_mix;
@@ -91,14 +91,16 @@ uint8_t lamp_level() { return (lampActive && g.power) ? lampLevel : 0; }
 
 static void updateFade(uint32_t now) {
   const uint8_t tE = (g.power && !lampActive) ? 255 : 0;
-  const uint8_t tL = (g.power && lampActive) ? lampValue(lampLevel) : 0;
-  if (tE != toE || tL != toL) {                            // new target: fade from the current state
-    fromE = curE; fromL = curL; toE = tE; toL = tL; fadeT0 = now;
+  uint8_t tL[3] = { 0, 0, 0 };                             // lamp target: the step colour scaled by the step brightness
+  if (g.power && lampActive)
+    for (uint8_t c = 0; c < 3; c++) tL[c] = (uint8_t)(g.lampRGB[lampLevel - 1][c] * lampValue(lampLevel) / 255);
+  if (tE != toE || memcmp(tL, toL, 3) != 0) {              // new target: fade from the current state
+    fromE = curE; memcpy(fromL, curL, 3); toE = tE; memcpy(toL, tL, 3); fadeT0 = now;
   }
   uint32_t t = now - fadeT0;
   if (t > FADE_MS) t = FADE_MS;
   curE = fromE + ((int32_t)toE - fromE) * (int32_t)t / FADE_MS;
-  curL = fromL + ((int32_t)toL - fromL) * (int32_t)t / FADE_MS;
+  for (uint8_t c = 0; c < 3; c++) curL[c] = fromL[c] + ((int32_t)toL[c] - fromL[c]) * (int32_t)t / FADE_MS;
 }
 
 // Autosave: after AUTOSAVE_MS without a settings change the state is saved to flash
@@ -225,7 +227,7 @@ void loop() {
     } else if (now < feedbackUntil) {
       for (uint16_t i = 0; i < n; i++) px[i] = feedbackColor;
       ws_show(px, n, 64);
-    } else if (!g.power && curE == 0 && curL == 0) {
+    } else if (!g.power && curE == 0 && !(curL[0] | curL[1] | curL[2])) {
       memset(px, 0, sizeof(g_px));
       memset(g_mix, 0, sizeof(g_mix));
       ws_show(px, n, 0);
@@ -238,7 +240,7 @@ void loop() {
       ws_set_current_limit(g.curLimit == 255 ? 0 : g.curLimit * 100);
       // output = effect * (fade weight * global brightness) + warm white lamp * lamp weight
       const uint32_t eS = (uint32_t)curE * g.brightness / 255;
-      const uint32_t lr = (uint32_t)g.lampRGB[0] * curL / 255, lg = (uint32_t)g.lampRGB[1] * curL / 255, lb = (uint32_t)g.lampRGB[2] * curL / 255;
+      const uint32_t lr = curL[0], lg = curL[1], lb = curL[2];
       for (uint16_t i = 0; i < n; i++) {
         uint32_t rr = px[i].r * eS / 255 + lr, gg = px[i].g * eS / 255 + lg, bb = px[i].b * eS / 255 + lb;
         mix[i] = { (uint8_t)(rr > 255 ? 255 : rr), (uint8_t)(gg > 255 ? 255 : gg), (uint8_t)(bb > 255 ? 255 : bb) };

@@ -86,7 +86,7 @@ SPEED|HUE|SAT <v> [fx]    parameter of the current or the given effect
 PAL <0..7> <RRGGBB>       palette colour
 CURRLIMIT <mA>            current limit (0 = off)
 LAMP <0..3>               lamp off / step 1..3
-LAMP COLOR <RRGGBB> | TEMP <K> | LEVELS <a> <b> <c>   lamp colour, white temperature, step brightness [%]
+LAMP COLOR <RRGGBB> [s] | TEMP <K> [s] | LEVELS <a> <b> <c>   lamp colour / white temperature (step s = 1..3, default all), step brightness [%]
 SLEEP [minutes]           sleep timer (SLEEP 0 cancels)
 SAFE <0|1>                safe mode
 ADALIGHT <0|1>            accept Adalight frames
@@ -151,7 +151,7 @@ A fifth button (PB11 → GND) turns the strip into a warm-white lamp. Every chan
 | hold, any lit state (also an effect) | off |
 | hold, strip off | 70 % |
 
-A short press while an effect is running switches to the lamp at 5 %; selecting an effect (MODE button or `MODE n`) leaves the lamp. Over USB: `LAMP 0..3`. The colour, white temperature and the brightness of the three steps are adjustable (saved to flash): in the GUI (*Control* tab → *Lamp*) or over USB - `LAMP COLOR RRGGBB`, `LAMP TEMP 1500..6500` (Kelvin) and `LAMP LEVELS 5 20 70` (percent). At 70 % the strip draws a lot of current (about 25 mA per LED), so the default `CURRLIMIT 2000` dims a 120-LED strip - raise it if your supply allows.
+A short press while an effect is running switches to the lamp at 5 %; selecting an effect (MODE button or `MODE n`) leaves the lamp. Over USB: `LAMP 0..3`. Every step has its own colour (white temperature) and brightness, adjustable and saved to flash: in the GUI (*Control* tab → *Lamp*) or over USB - `LAMP COLOR RRGGBB [step]`, `LAMP TEMP 1500..6500 [step]` (Kelvin; step 1–3, omitted = all steps) and `LAMP LEVELS 5 20 70` (percent). The strip cross-fades between steps with different colours. At 70 % the strip draws a lot of current (about 25 mA per LED), so the default `CURRLIMIT 2000` dims a 120-LED strip - raise it if your supply allows.
 
 ## Current limiter
 

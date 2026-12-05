@@ -6,7 +6,7 @@
 #include "settings.h"
 
 #define SETTINGS_MAGIC   0x57533231UL   // "WS21"
-#define SETTINGS_VERSION 4
+#define SETTINGS_VERSION 5
 
 Settings g;
 
@@ -38,7 +38,7 @@ void settings_defaults() {
     {255,0,0},{255,100,0},{255,220,0},{0,255,0},{0,255,200},{0,0,255},{160,0,255},{255,0,120}
   };
   memcpy(g.pal, pal, sizeof(pal));
-  g.lampRGB[0] = 255; g.lampRGB[1] = 140; g.lampRGB[2] = 45;    // warm white
+  for (int s = 0; s < 3; s++) { g.lampRGB[s][0] = 255; g.lampRGB[s][1] = 140; g.lampRGB[s][2] = 45; }   // warm white
   g.lampPct[0] = 5; g.lampPct[1] = 20; g.lampPct[2] = 70;
 }
 
