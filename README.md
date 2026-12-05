@@ -6,7 +6,7 @@ A WS2812 (NeoPixel) LED strip controller for the STM32F103 (Blue Pill): effects 
 MCU, they are tuned over USB, controlled with four buttons, extended with **your own effects written
 as small scripts (also by an AI chat)** and the strip can be driven by OpenRGB through the Adalight protocol.
 
-Author: **Tomáš Stránský** – https://github.com/kutilak/ws2812-stm32-controller · License: MIT with attribution requirement
+Author: **Tomáš Stránský** – https://github.com/Kutilak/ws2812-stm32-controller · License: MIT with attribution requirement
 (see [License and attribution](#license-and-attribution)).
 
 ## Features
@@ -46,7 +46,7 @@ Power the strip from its own 5 V supply (about 60 mA per LED at full white) and 
 ## Build and flash
 
 ```powershell
-git clone https://github.com/kutilak/ws2812-stm32-controller.git
+git clone https://github.com/Kutilak/ws2812-stm32-controller.git
 cd ws2812-stm32-controller
 ```
 
@@ -157,10 +157,10 @@ Over USB: `SLEEP [minutes]`; `GET` shows the remaining time. The timer is not st
 
 Free **MIT license with an attribution requirement** (file [LICENSE](LICENSE)). You may use, modify and distribute the
 software free of charge, also commercially. Every fork, modification or derivative work (source and binary) must
-**credit the original software "WS2812 STM32 Controller", its author Tomáš Stránský and the link https://github.com/kutilak/ws2812-stm32-controller**
+**credit the original software "WS2812 STM32 Controller", its author Tomáš Stránský and the link https://github.com/Kutilak/ws2812-stm32-controller**
 - in its documentation (README) and in the program information (the GUI's About tab, the firmware's `VERSION` command).
 This sentence is enough:
 
-> Based on WS2812 STM32 Controller by Tomáš Stránský - https://github.com/kutilak/ws2812-stm32-controller
+> Based on WS2812 STM32 Controller by Tomáš Stránský - https://github.com/Kutilak/ws2812-stm32-controller
 
 Modified versions must be marked as modified and must not be presented as the original software.

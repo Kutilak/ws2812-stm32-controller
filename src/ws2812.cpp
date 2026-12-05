@@ -1,5 +1,5 @@
 // WS2812 STM32 Controller
-// Copyright (c) 2026 Tomáš Stránský - https://github.com/kutilak/ws2812-stm32-controller
+// Copyright (c) 2026 Tomáš Stránský - https://github.com/Kutilak/ws2812-stm32-controller
 // SPDX-License-Identifier: MIT (with attribution requirement, see LICENSE)
 // WS2812 driver: TIM4_CH1 (PB6) PWM + DMA1 channel 7 (TIM4_UP), 800 kHz @ 72 MHz.
 // DMA writes CCR1 on every update event -> no interrupts, USB is not disturbed.

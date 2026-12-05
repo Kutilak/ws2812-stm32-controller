@@ -1,5 +1,5 @@
 // WS2812 STM32 Controller
-// Copyright (c) 2026 Tomáš Stránský - https://github.com/kutilak/ws2812-stm32-controller
+// Copyright (c) 2026 Tomáš Stránský - https://github.com/Kutilak/ws2812-stm32-controller
 // SPDX-License-Identifier: MIT (with attribution requirement, see LICENSE)
 // Hardware configuration and global constants.
 #pragma once
@@ -9,7 +9,7 @@
 #define FW_NAME     "WS2812 STM32 Controller"
 #define FW_VERSION  "1.0.0"
 #define FW_AUTHOR   "Tomas Stransky"
-#define FW_URL      "https://github.com/kutilak/ws2812-stm32-controller"
+#define FW_URL      "https://github.com/Kutilak/ws2812-stm32-controller"
 
 // ---------- Hardware ----------
 // WS2812 data: PB6 = TIM4_CH1 (DMA1 channel 7, 5 V tolerant). A 3.3 V -> 5 V level shifter

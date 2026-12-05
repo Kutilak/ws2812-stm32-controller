@@ -1,5 +1,5 @@
 // WS2812 STM32 Controller
-// Copyright (c) 2026 Tomáš Stránský - https://github.com/kutilak/ws2812-stm32-controller
+// Copyright (c) 2026 Tomáš Stránský - https://github.com/Kutilak/ws2812-stm32-controller
 // SPDX-License-Identifier: MIT (with attribution requirement, see LICENSE)
 // Built-in effects.
 #pragma once

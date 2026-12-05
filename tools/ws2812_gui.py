@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # WS2812 STM32 Controller - control application (GUI)
-# Copyright (c) 2026 Tomáš Stránský - https://github.com/kutilak/ws2812-stm32-controller
+# Copyright (c) 2026 Tomáš Stránský - https://github.com/Kutilak/ws2812-stm32-controller
 # SPDX-License-Identifier: MIT (with attribution requirement, see LICENSE)
 """WS2812 STM32 Controller - control application (GUI).
 
@@ -51,7 +51,7 @@ MAX_LEDS = 128
 APP_NAME = "WS2812 STM32 Controller"
 APP_VERSION = "1.0.0"
 APP_AUTHOR = "Tomáš Stránský"
-APP_URL = "https://github.com/kutilak/ws2812-stm32-controller"
+APP_URL = "https://github.com/Kutilak/ws2812-stm32-controller"
 ATTRIBUTION = "Based on %s by %s - %s" % (APP_NAME, APP_AUTHOR, APP_URL)
 
 

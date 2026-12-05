@@ -2,7 +2,7 @@ MIT License with Attribution Requirement
 
 WS2812 STM32 Controller
 Copyright (c) 2026 Tomáš Stránský
-Original project: https://github.com/kutilak/ws2812-stm32-controller
+Original project: https://github.com/Kutilak/ws2812-stm32-controller
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -20,14 +20,14 @@ furnished to do so, subject to the following conditions:
 
    (a) name the original project "WS2812 STM32 Controller" and its author,
        Tomáš Stránský, and
-   (b) include a link to the original project: https://github.com/kutilak/ws2812-stm32-controller
+   (b) include a link to the original project: https://github.com/Kutilak/ws2812-stm32-controller
 
    in its documentation (for example the README) and in a user-visible place
    of the program itself (for example an About screen or the version
    information; for the firmware that is the output of the VERSION command).
    A statement of the following form is sufficient:
 
-       Based on WS2812 STM32 Controller by Tomáš Stránský - https://github.com/kutilak/ws2812-stm32-controller
+       Based on WS2812 STM32 Controller by Tomáš Stránský - https://github.com/Kutilak/ws2812-stm32-controller
 
    Modified versions must be marked as modified and must not be presented as
    the original software.

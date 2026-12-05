@@ -2,7 +2,7 @@
 
 *Česky · [English](README.md)*
 
-Kontroler adresovatelných LED WS2812 na STM32F103 (Blue Pill). Autor: **Tomáš Stránský** – https://github.com/kutilak/ws2812-stm32-controller · licence: viz [Licence a uvedení původu](#licence-a-uvedení-původu).
+Kontroler adresovatelných LED WS2812 na STM32F103 (Blue Pill). Autor: **Tomáš Stránský** – https://github.com/Kutilak/ws2812-stm32-controller · licence: viz [Licence a uvedení původu](#licence-a-uvedení-původu).
 
 Efekty jsou zabudované ve firmwaru, ovládají se čtyřmi tlačítky a jejich parametry
 (rychlost, barva, jas, počet LED, uživatelská paleta) se upravují přes USB (virtuální COM port).
@@ -29,7 +29,7 @@ Pásek napájej z vlastního zdroje 5 V (cca 60 mA na LED při plné bílé).
 ## Build a nahrání
 
 ```powershell
-git clone https://github.com/kutilak/ws2812-stm32-controller.git
+git clone https://github.com/Kutilak/ws2812-stm32-controller.git
 cd ws2812-stm32-controller
 ```
 
@@ -155,9 +155,9 @@ na záložce **O programu** a v titulku okna. Jazyk GUI (čeština / angličtina
 
 Volná licence **MIT s podmínkou uvedení původu** (soubor [LICENSE](LICENSE)). Software můžete zdarma používat,
 upravovat a šířit, i komerčně. V každém forku, úpravě nebo odvozeném díle (zdroj i binárka) musí být **uveden
-původní software „WS2812 STM32 Controller“, jeho autor Tomáš Stránský a odkaz https://github.com/kutilak/ws2812-stm32-controller** – v dokumentaci
+původní software „WS2812 STM32 Controller“, jeho autor Tomáš Stránský a odkaz https://github.com/Kutilak/ws2812-stm32-controller** – v dokumentaci
 (README) i v informacích o programu (záložka „O programu“ v GUI, příkaz `VERSION` ve firmwaru). Stačí věta:
 
-> Based on WS2812 STM32 Controller by Tomáš Stránský – https://github.com/kutilak/ws2812-stm32-controller
+> Based on WS2812 STM32 Controller by Tomáš Stránský – https://github.com/Kutilak/ws2812-stm32-controller
 
 Upravené verze musí být označené jako upravené a nesmí se tvářit jako původní software.
