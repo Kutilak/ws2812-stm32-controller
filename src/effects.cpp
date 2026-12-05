@@ -15,16 +15,25 @@ static uint8_t  heat[MAX_LEDS];
 static uint16_t fireAcc = 0;
 static uint8_t  tw[MAX_LEDS];        // sparkle level 0..255
 static uint8_t  twUp[MAX_LEDS];       // 1 = brightening, 0 = fading
+static uint8_t  renderMode = 0;       // effect drawn by fx_render() (g.mode, or an effect lamp step)
 
-void fx_set_mode(uint8_t mode) {
+uint8_t fx_render_mode() { return renderMode; }
+
+void fx_set_render(uint8_t mode) {
   if (mode >= FX_COUNT) mode = 0;
-  g.mode = mode;
+  renderMode = mode;
   phase = 0;
   fireAcc = 0;
   memset(heat, 0, sizeof(heat));
   memset(tw, 0, sizeof(tw));
   memset(twUp, 0, sizeof(twUp));
   script_reset();
+}
+
+void fx_set_mode(uint8_t mode) {
+  if (mode >= FX_COUNT) mode = 0;
+  g.mode = mode;
+  fx_set_render(mode);
   lamp_exit();
 }
 
@@ -70,10 +79,10 @@ static Rgb heatColor(uint8_t t) {          // black -> red -> yellow -> white
 }
 
 void fx_render(Rgb* px, uint16_t n, uint32_t dt) {
-  const EffectCfg& c = g.fx[g.mode];
+  const EffectCfg& c = g.fx[renderMode];
   phase += (uint32_t)c.speed * dt;
 
-  switch (g.mode) {
+  switch (renderMode) {
     case 0:  // Solid
       for (uint16_t i = 0; i < n; i++) px[i] = hsv2rgb(c.hue, c.sat, 255);
       break;

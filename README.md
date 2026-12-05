@@ -85,8 +85,9 @@ LEDS <1..128>             number of LEDs
 SPEED|HUE|SAT <v> [fx]    parameter of the current or the given effect
 PAL <0..7> <RRGGBB>       palette colour
 CURRLIMIT <mA>            current limit (0 = off)
-LAMP <0..3>               lamp off / step 1..3
-LAMP COLOR <RRGGBB> [s] | TEMP <K> [s] | LEVELS <a> <b> <c>   lamp colour / white temperature (step s = 1..3, default all), step brightness [%]
+LAMP <0..10>              lamp off / step 1..N
+LAMP COUNT <1..10>        number of lamp steps
+LAMP STEP <n> COLOR <RRGGBB> [%] | TEMP <K> [%] | FX <0..8> [%] | PCT <%>   define step n: colour / white temperature / effect + brightness
 SLEEP [minutes]           sleep timer (SLEEP 0 cancels)
 SAFE <0|1>                safe mode
 ADALIGHT <0|1>            accept Adalight frames
@@ -140,18 +141,26 @@ disconnected because only one program can use the port. Verified with a custom f
 
 ## Lamp
 
-A fifth button (PB11 → GND) turns the strip into a warm-white lamp. Every change of state is a 1 s fade.
+A fifth button (PB11 → GND) turns the strip into a lamp with **1–10 steps** (default 3). Every change of state is a 1 s fade.
 
 | Action | Result |
 |---|---|
-| short press, strip off | 5 % |
-| short press at 5 % | 20 % |
-| short press at 20 % | 70 % |
-| short press at 70 % | off |
+| short press, strip off | step 1 |
+| short press at step *k* | step *k+1* |
+| short press at the last step | off |
 | hold, any lit state (also an effect) | off |
-| hold, strip off | 70 % |
+| hold, strip off | the last step |
 
-A short press while an effect is running switches to the lamp at 5 %; selecting an effect (MODE button or `MODE n`) leaves the lamp. Over USB: `LAMP 0..3`. Every step has its own colour (white temperature) and brightness, adjustable and saved to flash: in the GUI (*Control* tab → *Lamp*) or over USB - `LAMP COLOR RRGGBB [step]`, `LAMP TEMP 1500..6500 [step]` (Kelvin; step 1–3, omitted = all steps) and `LAMP LEVELS 5 20 70` (percent). The strip cross-fades between steps with different colours. At 70 % the strip draws a lot of current (about 25 mA per LED), so the default `CURRLIMIT 2000` dims a 120-LED strip - raise it if your supply allows.
+A step is either a **colour** (any RGB colour or a white temperature of 1500–6500 K) with its own brightness, or an
+**effect** with its own settings (the speed / hue / saturation of that effect; the step brightness is then relative to the
+global brightness). Defaults: three warm-white steps at 5 / 20 / 70 %. Changing between two different effects fades
+out and in again (1 s each). A short press while an effect is running switches to step 1; selecting an effect (MODE button
+or `MODE n`) leaves the lamp.
+
+Configure it in the GUI (*Lamp* tab) or over USB (saved to flash): `LAMP COUNT 5`, `LAMP STEP 1 COLOR FF8C2D 5`,
+`LAMP STEP 2 TEMP 3000 20`, `LAMP STEP 4 FX 6 100` (effect 6 = Fire), `LAMP STEP 2 PCT 30`, `LAMP 3` (show step 3), `LAMP 0` (off).
+At high brightness the strip draws a lot of current (a white 120-LED strip at 70 % about 25 mA per LED), so the default
+`CURRLIMIT 2000` dims it - raise it if your supply allows.
 
 ## Current limiter
 

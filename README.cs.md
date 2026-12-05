@@ -106,18 +106,25 @@ Limity: 500 instrukcí, 20 000 kroků na snímek (nekonečná smyčka MCU nezabl
 
 ## Lampička
 
-Páté tlačítko (PB11 → GND) udělá z pásku lampičku s teplou bílou. Každá změna stavu je 1s plynulý přechod.
+Páté tlačítko (PB11 → GND) udělá z pásku lampičku s **1–10 kroky** (výchozí 3). Každá změna stavu je 1s plynulý přechod.
 
 | Akce | Výsledek |
 |---|---|
-| krátký stisk, zhasnuto | 5 % |
-| krátký stisk při 5 % | 20 % |
-| krátký stisk při 20 % | 70 % |
-| krátký stisk při 70 % | zhasnout |
+| krátký stisk, zhasnuto | krok 1 |
+| krátký stisk na kroku *k* | krok *k+1* |
+| krátký stisk na posledním kroku | zhasnout |
 | podržení z libovolného svítícího stavu (i efektu) | zhasnout |
-| podržení ze zhasnutého stavu | 70 % |
+| podržení ze zhasnutého stavu | poslední krok |
 
-Krátký stisk během efektu přepne na lampičku na 5 %; zvolení efektu (tlačítko MODE nebo `MODE n`) lampičku opustí. Přes USB: `LAMP 0..3`. Každý krok má vlastní barvu (teplotu bílé) a jas, lze je měnit a ukládají se do flash: v GUI (záložka *Ovládání* → *Lampička*) nebo přes USB – `LAMP COLOR RRGGBB [krok]`, `LAMP TEMP 1500..6500 [krok]` (Kelvin; krok 1–3, bez čísla = všechny kroky) a `LAMP LEVELS 5 20 70` (procenta). Mezi kroky s různou barvou pásek plynule přechází. Při 70 % pásek odebírá hodně proudu (asi 25 mA na LED), výchozí `CURRLIMIT 2000` proto 120 LED ztlumí – zvyš ho, pokud to zdroj dovolí.
+Krok je buď **barva** (libovolná RGB barva nebo teplota bílé 1500–6500 K) s vlastním jasem, nebo **efekt** s jeho nastavením
+(rychlost / odstín / sytost daného efektu; jas kroku je pak poměr k celkovému jasu). Výchozí jsou tři kroky teplé bílé
+na 5 / 20 / 70 %. Změna mezi dvěma různými efekty plynule zhasne a znovu rozsvítí (po 1 s). Krátký stisk během efektu
+přepne na krok 1; zvolení efektu (tlačítko MODE nebo `MODE n`) lampičku opustí.
+
+Nastavení v GUI (záložka *Lampička*) nebo přes USB (ukládá se do flash): `LAMP COUNT 5`, `LAMP STEP 1 COLOR FF8C2D 5`,
+`LAMP STEP 2 TEMP 3000 20`, `LAMP STEP 4 FX 6 100` (efekt 6 = Fire), `LAMP STEP 2 PCT 30`, `LAMP 3` (zobrazit krok 3), `LAMP 0` (zhasnout).
+Při vysokém jasu pásek odebírá hodně proudu (bílých 120 LED při 70 % asi 25 mA na LED), výchozí `CURRLIMIT 2000` je proto
+ztlumí – zvyš ho, pokud to zdroj dovolí.
 
 ## Proudový limit
 

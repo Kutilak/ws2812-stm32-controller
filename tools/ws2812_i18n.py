@@ -206,6 +206,16 @@ EN = {
     "Stav:": "State:",
     "Barva…": "Colour…",
     "Krok %d": "Step %d",
+    "Lampička": "Lamp",
+    "Barva": "Colour",
+    "Počet kroků:": "Number of steps:",
+    "Teplota všech barevných kroků:": "Temperature of all colour steps:",
+    ("Krátký stisk tlačítka PB11: zhasnuto → krok 1 → … → poslední krok → zhasnuto. Podržení: zhasnout; ze zhasnutého stavu "
+     "poslední krok. Krok je buď barva (teplota bílé) s jasem, nebo efekt s jeho nastavením (u efektu je jas poměr k celkovému "
+     "jasu). Změna mezi dvěma různými efekty: zhasnutí a rozsvícení (každé 1 s)."):
+        ("Short press of the PB11 button: off → step 1 → … → last step → off. Hold: off; from off the last step. A step is "
+         "either a colour (white temperature) with a brightness, or an effect with its own settings (for an effect the "
+         "brightness is relative to the global brightness). Changing between two different effects fades out and in (1 s each)."),
     "Teplota všech kroků:": "Temperature of all steps:",
     "Teplota [K]": "Temperature [K]",
     "Jas [%]": "Brightness [%]",

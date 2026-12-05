@@ -237,13 +237,16 @@ def parse_get(lines):
         if r:
             m["current"] = int(r.group(1))
             m["limiting"] = "LIMITING" in l
-        r = re.match(r"LAMPCOLOR=([0-9A-Fa-f]{6}),([0-9A-Fa-f]{6}),([0-9A-Fa-f]{6})", l)
+        r = re.match(r"LAMPCOUNT=(\d+)", l)
         if r:
-            m["lamp_rgb"] = [r.group(i).upper() for i in (1, 2, 3)]
-        r = re.match(r"LAMPLEVELS=(\d+),(\d+),(\d+)", l)
+            m["lamp_count"] = int(r.group(1))
+        r = re.match(r"LAMPSTEP(\d+)=COLOR,([0-9A-Fa-f]{6}),(\d+)", l)
         if r:
-            m["lamp_pct"] = [int(r.group(i)) for i in (1, 2, 3)]
-        r = re.match(r"LAMP=(\d)", l)
+            m.setdefault("lamp_steps", {})[int(r.group(1))] = {"type": "COLOR", "rgb": r.group(2).upper(), "pct": int(r.group(3)), "fx": None}
+        r = re.match(r"LAMPSTEP(\d+)=FX,(\d+),(\d+)", l)
+        if r:
+            m.setdefault("lamp_steps", {})[int(r.group(1))] = {"type": "FX", "rgb": None, "pct": int(r.group(3)), "fx": int(r.group(2))}
+        r = re.match(r"LAMP=(\d+)", l)
         if r:
             m["lamp"] = int(r.group(1))
         r = re.match(r"SAFE=(\d+)", l)
@@ -339,7 +342,7 @@ class App(tk.Tk):
         super().__init__()
         self.headless = headless
         self.title("%s v%s" % (APP_NAME, APP_VERSION))
-        self.geometry("1020x840")
+        self.geometry("1020x800")
         self.minsize(900, 700)
         self.link = Link(self.log)
         self.model = {}
@@ -378,12 +381,13 @@ class App(tk.Tk):
         self.nb.pack(fill="both", expand=True, padx=8, pady=(0, 4))
         self._build_console_tab()      # first, so that log() works
         self._build_control_tab()
+        self._build_lamp_tab()
         self._build_script_tab()
         self._build_ai_tab()
         self._build_files_tab()
         self._build_ada_tab()
         self._build_about_tab()
-        for t, name in ((self.tab_control, _("Ovládání")), (self.tab_script, _("Skript")), (self.tab_ai, _("AI pomocník")),
+        for t, name in ((self.tab_control, _("Ovládání")), (self.tab_lamp, _("Lampička")), (self.tab_script, _("Skript")), (self.tab_ai, _("AI pomocník")),
                         (self.tab_files, _("Soubory a paměť")), (self.tab_ada, "Adalight / OpenRGB"),
                         (self.tab_console, _("Konzole")), (self.tab_about, _("O programu"))):
             self.nb.add(t, text=name)
@@ -683,39 +687,6 @@ class App(tk.Tk):
         self.readout_var = tk.StringVar(value="")
         ttk.Label(com, textvariable=self.readout_var).pack(anchor="w", padx=8, pady=(2, 6))
 
-        lampf = ttk.LabelFrame(mid, text=_("Lampička (tlačítko PB11)"))
-        lampf.pack(fill="x", padx=6, pady=(0, 6))
-        r1 = ttk.Frame(lampf)
-        r1.pack(fill="x", padx=8, pady=3)
-        ttk.Label(r1, text=_("Stav:")).pack(side="left")
-        self.lamp_btns = []
-        for lvl in range(4):
-            b = ttk.Button(r1, text=_("Vyp") if lvl == 0 else "%d %%" % (5, 20, 70)[lvl - 1], width=6,
-                           command=lambda l=lvl: self.send("LAMP %d" % l))
-            b.pack(side="left", padx=3)
-            self.lamp_btns.append(b)
-        ttk.Label(r1, text=_("Teplota všech kroků:")).pack(side="left", padx=(18, 4))
-        for k in (2200, 2700, 4000, 6000):
-            ttk.Button(r1, text="%d K" % k, width=7, command=lambda k=k: self.set_lamp_temp(None, k)).pack(side="left", padx=2)
-        self.lamp_swatch, self.lamp_temp_s, self.lamp_pct_s = [], [], []
-        for i in range(3):
-            row = ttk.Frame(lampf)
-            row.pack(fill="x", padx=8, pady=2)
-            ttk.Label(row, text=_("Krok %d") % (i + 1), width=7).pack(side="left")
-            sw = tk.Label(row, text="      ", bg="#ff8c2d")
-            sw.pack(side="left", padx=4)
-            self.lamp_swatch.append(sw)
-            ttk.Button(row, text=_("Barva…"), width=8, command=lambda i=i: self.choose_lamp_color(i)).pack(side="left", padx=(0, 12))
-            self.lamp_temp_s.append(self._mini_scale(
-                row, _("Teplota [K]"), 1500, 6500, 190,
-                lambda v, i=i: None if self._updating else self.debounce("ltemp%d" % i, lambda i=i: self.apply_lamp_temp(i))))
-            self.lamp_pct_s.append(self._mini_scale(
-                row, _("Jas [%]"), 1, 100, 150, lambda v: self.debounce("lpct", self.apply_lamp_levels)))
-        self._updating = True
-        for ts in self.lamp_temp_s:
-            ts.set(2700)
-        self._updating = False
-
         pal = ttk.LabelFrame(mid, text=_("Paleta (efekt Palette) – klikni na barvu"))
         pal.pack(fill="x", padx=6)
         self.pal_btns = []
@@ -804,19 +775,12 @@ class App(tk.Tk):
                                 fg="#ffffff" if sum(int(h[j:j + 2], 16) for j in (0, 2, 4)) < 380 else "#000000")
             self.ada_var.set(bool(m.get("ada_on", True)))
             self.fw_var.set(_("Verze firmwaru: %s") % m.get("version", "?"))
-            for i, hexc in enumerate(m.get("lamp_rgb") or []):
-                self.lamp_swatch[i].configure(bg="#" + hexc)
-                k = estimate_kelvin(hexc)
-                if k:
-                    self.lamp_temp_s[i].set(k)
-            if m.get("lamp_pct"):
-                for i, pct in enumerate(m["lamp_pct"]):
-                    self.lamp_pct_s[i].set(pct)
-                    self.lamp_btns[i + 1].configure(text="%d %%" % pct)
+            self.show_lamp_model()
             self._update_readouts()
             if m.get("leds") and m["leds"] != self._prev_n:
                 self._rebuild_preview(m["leds"])
         finally:
+            self.update_idletasks()      # Tk calls Scale commands later: flush them while _updating is still set
             self._updating = False
 
     def _show_fx(self, idx):
@@ -885,44 +849,202 @@ class App(tk.Tk):
         if not self._updating:
             self.send("SAFE %d" % (1 if self.safe_var.get() else 0))
 
+    # ---------------------------------------------------------------- tab LAMP
+    def _fx_names(self):
+        fx = self.model.get("fx") or {}
+        names = ["%d %s" % (i, fx[i]["name"]) for i in sorted(fx)]
+        return names or ["%d %s" % (i, n) for i, n in enumerate(
+            ("Solid", "Rainbow", "ColorCycle", "Chase", "Glitter", "Twinkle", "Fire", "Palette", "Script"))]
+
+    def _build_lamp_tab(self):
+        t = self.tab_lamp = ttk.Frame(self.nb)
+        top = ttk.Frame(t)
+        top.pack(fill="x", padx=10, pady=(10, 4))
+        self.lamp_state_box = ttk.Frame(top)
+        self.lamp_state_box.pack(side="left")
+        ttk.Label(top, text=_("Počet kroků:")).pack(side="left", padx=(24, 4))
+        self.lamp_count_var = tk.StringVar(value="3")
+        sp = ttk.Spinbox(top, from_=1, to=10, width=4, textvariable=self.lamp_count_var, command=self.apply_lamp_count)
+        sp.pack(side="left")
+        sp.bind("<Return>", lambda e: self.apply_lamp_count())
+        sp.bind("<FocusOut>", lambda e: self.apply_lamp_count())
+        ttk.Label(top, text=_("Teplota všech barevných kroků:")).pack(side="left", padx=(24, 4))
+        for k in (2200, 2700, 4000, 6000):
+            ttk.Button(top, text="%d K" % k, width=7, command=lambda k=k: self.set_lamp_temp(None, k)).pack(side="left", padx=2)
+        ttk.Label(t, justify="left", wraplength=960, text=_(
+            "Krátký stisk tlačítka PB11: zhasnuto → krok 1 → … → poslední krok → zhasnuto. Podržení: zhasnout; ze zhasnutého stavu "
+            "poslední krok. Krok je buď barva (teplota bílé) s jasem, nebo efekt s jeho nastavením (u efektu je jas poměr k celkovému "
+            "jasu). Změna mezi dvěma různými efekty: zhasnutí a rozsvícení (každé 1 s).")).pack(anchor="w", padx=10, pady=(0, 8))
+        self.lamp_rows_box = ttk.Frame(t)
+        self.lamp_rows_box.pack(fill="x", padx=10)
+        self.lamp_rows = []
+        self._updating = True
+        self._build_lamp_rows(self.model.get("lamp_count") or 3)
+        self.update_idletasks()
+        self._updating = False
+
+    def _build_lamp_rows(self, n):
+        for w in self.lamp_rows_box.winfo_children():
+            w.destroy()
+        for w in self.lamp_state_box.winfo_children():
+            w.destroy()
+        self.lamp_rows = []
+        ttk.Label(self.lamp_state_box, text=_("Stav:")).pack(side="left")
+        ttk.Button(self.lamp_state_box, text=_("Vyp"), width=5, command=lambda: self.send("LAMP 0")).pack(side="left", padx=2)
+        names = self._fx_names()
+        for i in range(n):
+            ttk.Button(self.lamp_state_box, text=str(i + 1), width=3,
+                       command=lambda i=i: self.send("LAMP %d" % (i + 1))).pack(side="left", padx=1)
+            row = ttk.Frame(self.lamp_rows_box)
+            row.pack(fill="x", pady=2)
+            ttk.Label(row, text=_("Krok %d") % (i + 1), width=7).pack(side="left")
+            type_var = tk.StringVar(value=_("Barva"))
+            cb = ttk.Combobox(row, textvariable=type_var, values=[_("Barva"), _("Efekt")], width=7, state="readonly")
+            cb.pack(side="left", padx=(0, 8))
+            cb.bind("<<ComboboxSelected>>", lambda e, i=i: self._lamp_type_changed(i))
+            holder = ttk.Frame(row, width=470, height=26)       # shows either the colour or the effect controls
+            holder.pack(side="left")
+            holder.pack_propagate(False)
+            cframe = ttk.Frame(holder)
+            fframe = ttk.Frame(holder)
+            sw = tk.Label(cframe, text="      ", bg="#ff8c2d")
+            sw.pack(side="left", padx=4)
+            ttk.Button(cframe, text=_("Barva…"), width=8, command=lambda i=i: self.choose_lamp_color(i)).pack(side="left", padx=(0, 8))
+            ts = self._mini_scale(cframe, _("Teplota [K]"), 1500, 6500, 190,
+                                  lambda v, i=i: None if self._updating else self.debounce("ltemp%d" % i, lambda i=i: self.apply_lamp_temp(i)))
+            fx_var = tk.StringVar(value=names[0])
+            fcb = ttk.Combobox(fframe, textvariable=fx_var, values=names, width=18, state="readonly")
+            fcb.pack(side="left", padx=4)
+            fcb.bind("<<ComboboxSelected>>", lambda e, i=i: self.push_lamp_step(i))
+            cframe.pack(side="left")
+            ps = self._mini_scale(row, _("Jas [%]"), 1, 100, 150,
+                                  lambda v, i=i: None if self._updating else self.debounce("lpct%d" % i, lambda i=i: self.apply_lamp_pct(i)))
+            ttk.Button(row, text="▶", width=3, command=lambda i=i: self.send("LAMP %d" % (i + 1))).pack(side="left")
+            ts.set(2700)
+            # temp_ref / pct_ref: the last value set by the program or sent to the MCU. Tk calls Scale commands late, so a
+            # slider handler acts only when the slider differs from it (i.e. the user really moved it).
+            self.lamp_rows.append({"type": type_var, "fx": fx_var, "sw": sw, "temp": ts, "pct": ps, "cframe": cframe,
+                                   "fframe": fframe, "temp_ref": 2700, "pct_ref": None})
+
+    def _lamp_show_type(self, i):
+        r = self.lamp_rows[i]
+        is_fx = r["type"].get() == _("Efekt")
+        (r["cframe"] if is_fx else r["fframe"]).pack_forget()
+        (r["fframe"] if is_fx else r["cframe"]).pack(side="left")
+
+    def _lamp_type_changed(self, i):
+        self._lamp_show_type(i)
+        self.push_lamp_step(i)
+
+    def _lamp_step_rgb(self, i):
+        return ((self.model.get("lamp_steps") or {}).get(i + 1) or {}).get("rgb") or "FF8C2D"
+
+    def _lamp_refresh_model(self):
+        """Re-read the lamp settings but only repaint the colour swatches (do not fight a dragged slider)."""
+        ok, lines = self.send("GET", quiet=True)
+        if ok:
+            self.model = parse_get(lines)
+            for i, r in enumerate(self.lamp_rows):
+                st = (self.model.get("lamp_steps") or {}).get(i + 1)
+                if st and st["rgb"]:
+                    r["sw"].configure(bg="#" + st["rgb"])
+
+    def push_lamp_step(self, i):
+        """Sends the step i definition (type, colour / effect, brightness) to the MCU."""
+        if self._updating or not self.link.connected or i >= len(self.lamp_rows):
+            return
+        r = self.lamp_rows[i]
+        pct = int(r["pct"].get())
+        if r["type"].get() == _("Efekt"):
+            cmd = "LAMP STEP %d FX %d %d" % (i + 1, int(r["fx"].get().split()[0]), pct)
+        else:
+            cmd = "LAMP STEP %d COLOR %s %d" % (i + 1, self._lamp_step_rgb(i), pct)
+        if self.send(cmd, quiet=True)[0]:
+            self._lamp_refresh_model()
+
     def choose_lamp_color(self, i):
-        cur = (self.model.get("lamp_rgb") or ["FF8C2D"] * 3)[i]
-        c = colorchooser.askcolor(color="#" + cur, title=_("Krok %d") % (i + 1))
+        c = colorchooser.askcolor(color="#" + self._lamp_step_rgb(i), title=_("Krok %d") % (i + 1))
         if c and c[1]:
-            self.send("LAMP COLOR %s %d" % (c[1].lstrip("#").upper(), i + 1))
+            self.send("LAMP STEP %d COLOR %s %d" % (i + 1, c[1].lstrip("#").upper(), int(self.lamp_rows[i]["pct"].get())))
             self.refresh()
 
     def set_lamp_temp(self, i, k):
-        """Temperature k [K] for step i (0..2) or, with i = None, for all steps."""
+        """Temperature k [K] for step i (0..n-1) or, with i = None, for all colour steps."""
         self._updating = True
-        for j, sc in enumerate(self.lamp_temp_s):
-            if i is None or j == i:
-                sc.set(k)
+        targets = [j for j, r in enumerate(self.lamp_rows) if (i is None and r["type"].get() != _("Efekt")) or j == i]
+        for j in targets:
+            self.lamp_rows[j]["temp"].set(k)
+            self.lamp_rows[j]["temp_ref"] = k
+        self.update_idletasks()
         self._updating = False
+        for j in targets:
+            self._send_lamp_temp(j, k)
         if i is None:
-            if self.send("LAMP TEMP %d" % k)[0]:
-                self.refresh()
+            self.refresh()
         else:
-            self.apply_lamp_temp(i)
+            self._lamp_refresh_model()
+
+    def _send_lamp_temp(self, i, k):
+        r = self.lamp_rows[i]
+        r["temp_ref"] = k
+        return self.send("LAMP STEP %d TEMP %d %d" % (i + 1, k, int(r["pct"].get())), quiet=True)[0]
 
     def apply_lamp_temp(self, i):
-        if self._updating or not self.link.connected:
+        """The temperature slider of step i was moved by the user."""
+        if self._updating or not self.link.connected or i >= len(self.lamp_rows):
             return
-        if self.send("LAMP TEMP %d %d" % (int(self.lamp_temp_s[i].get()), i + 1), quiet=True)[0]:
-            ok, lines = self.send("GET", quiet=True)          # only the swatches: do not fight the dragged slider
-            if ok:
-                self.model = parse_get(lines)
-                for j, hexc in enumerate(self.model.get("lamp_rgb") or []):
-                    self.lamp_swatch[j].configure(bg="#" + hexc)
+        v = int(self.lamp_rows[i]["temp"].get())
+        if v != self.lamp_rows[i]["temp_ref"] and self._send_lamp_temp(i, v):
+            self._lamp_refresh_model()
 
-    def apply_lamp_levels(self):
+    def apply_lamp_pct(self, i):
+        """The brightness slider of step i was moved by the user."""
+        if self._updating or not self.link.connected or i >= len(self.lamp_rows):
+            return
+        r = self.lamp_rows[i]
+        v = int(r["pct"].get())
+        if v != r["pct_ref"]:
+            r["pct_ref"] = v
+            self.push_lamp_step(i)
+
+    def apply_lamp_count(self):
         if self._updating or not self.link.connected:
             return
-        v = [max(1, min(100, int(s.get()))) for s in self.lamp_pct_s]
-        if v != self.model.get("lamp_pct") and self.send("LAMP LEVELS %d %d %d" % tuple(v), quiet=True)[0]:
-            self.model["lamp_pct"] = v
-            for i, pct in enumerate(v):
-                self.lamp_btns[i + 1].configure(text="%d %%" % pct)
+        n = max(1, min(10, int(self._int(self.lamp_count_var, 3))))
+        self.lamp_count_var.set(str(n))
+        if n != self.model.get("lamp_count"):
+            if self.send("LAMP COUNT %d" % n)[0]:
+                self.refresh()
+
+    def show_lamp_model(self):
+        """Model -> lamp tab (called from apply_model_to_ui, i.e. with _updating set)."""
+        m = self.model
+        n = m.get("lamp_count")
+        if not n or not hasattr(self, "lamp_rows"):
+            return
+        if len(self.lamp_rows) != n:
+            self._build_lamp_rows(n)
+        self.lamp_count_var.set(str(n))
+        names = self._fx_names()
+        steps = m.get("lamp_steps") or {}
+        for i, r in enumerate(self.lamp_rows):
+            st = steps.get(i + 1)
+            if not st:
+                continue
+            r["pct"].set(st["pct"])
+            r["pct_ref"] = st["pct"]
+            if st["type"] == "FX":
+                r["type"].set(_("Efekt"))
+                if st["fx"] is not None and st["fx"] < len(names):
+                    r["fx"].set(names[st["fx"]])
+            else:
+                r["type"].set(_("Barva"))
+                r["sw"].configure(bg="#" + st["rgb"])
+                k = estimate_kelvin(st["rgb"])
+                if k:
+                    r["temp"].set(k)
+                r["temp_ref"] = k or int(r["temp"].get())
+            self._lamp_show_type(i)
 
     def choose_palette(self, i):
         cur = self.model.get("pal", [""] * 8)[i] or "000000"
@@ -1624,25 +1746,49 @@ def run_selftest(port):
     app.send("LAMP 0")
     app.refresh()
     check("lampa vypnuta", app.model.get("lamp") == 0 and app.model.get("power") == 0, "%s/%s" % (app.model.get("lamp"), app.model.get("power")))
-    app.send("LAMP COLOR 112233 2")
-    app.lamp_pct_s[0].set(12)
-    app.lamp_pct_s[1].set(33)
-    app.lamp_pct_s[2].set(91)
-    app.apply_lamp_levels()
+    app.send("LAMP COUNT 5")
+    app.send("LAMP STEP 5 COLOR FF8C2D 100")
+    app.send("LAMP STEP 2 COLOR 112233 33")
+    app.send("LAMP STEP 4 FX 7 100")
     app.refresh()
-    rgb = app.model.get("lamp_rgb")
-    check("lampa barva jen kroku 2", rgb[1] == "112233" and rgb[0] == rgb[2] == "FF8C2D", rgb)
-    check("lampa jasy kroku", app.model.get("lamp_pct") == [12, 33, 91], app.model.get("lamp_pct"))
+    st = app.model.get("lamp_steps") or {}
+    check("lampa pocet kroku + radky GUI", app.model.get("lamp_count") == 5 and len(app.lamp_rows) == 5,
+          "%s / %d" % (app.model.get("lamp_count"), len(app.lamp_rows)))
+    check("lampa krok 2 barva a jas", st[2]["rgb"] == "112233" and st[2]["pct"] == 33, st.get(2))
+    check("lampa krok 4 efekt", st[4]["type"] == "FX" and st[4]["fx"] == 7, st.get(4))
+    check("radky GUI odpovidaji typum", app.lamp_rows[3]["type"].get() == _("Efekt") and app.lamp_rows[1]["type"].get() == _("Barva")
+          and app.lamp_rows[3]["fx"].get().endswith("Palette"))
+    app.lamp_rows[0]["pct"].set(12)
+    app.push_lamp_step(0)
+    app.refresh()
+    check("lampa jas kroku 1 z GUI", app.model["lamp_steps"][1]["pct"] == 12, app.model["lamp_steps"][1])
     app.set_lamp_temp(2, 2700)
     app.refresh()
-    check("lampa teplota 2700 K (krok 3)", app.model["lamp_rgb"][2] == "FFA656", app.model["lamp_rgb"])
+    check("lampa teplota 2700 K (krok 3)", app.model["lamp_steps"][3]["rgb"] == "FFA656", app.model["lamp_steps"][3])
     check("odhad teploty z barvy", estimate_kelvin("FFA656") == 2700 and estimate_kelvin("112233") is None)
     app.set_lamp_temp(None, 4000)
     app.refresh()
-    check("lampa teplota vsech kroku", app.model["lamp_rgb"] == ["FFCEA6"] * 3, app.model["lamp_rgb"])
-    app.send("LAMP COLOR FF8C2D")
-    app.send("LAMP LEVELS 5 20 70")
+    ok_all_steps = all(app.model["lamp_steps"][k]["rgb"] == "FFCEA6" for k in (1, 2, 3, 5)) and app.model["lamp_steps"][4]["type"] == "FX"
+    check("lampa teplota vsech barevnych kroku (efekt zustal)", ok_all_steps)
+    # delayed Tk callbacks of programmatic slider changes must not rewrite the lamp in the MCU
+    app.send("LAMP STEP 5 COLOR 3366FF 40")
     app.refresh()
+    before_steps = {k: dict(v) for k, v in app.model["lamp_steps"].items()}
+    app.nb.select(app.tab_lamp)
+    for _k in range(12):
+        app.update()
+        time.sleep(0.05)
+    app._lamp_refresh_model()
+    check("GUI neprepisuje lampu (zpozdene callbacky)", app.model["lamp_steps"] == before_steps)
+    app.send("LAMP 4")
+    app.refresh()
+    check("lampa zobrazuje krok 4 (efekt)", app.model.get("lamp") == 4, app.model.get("lamp"))
+    app.send("LAMP 0")
+    app.send("LAMP COUNT 3")
+    for k, pct in ((1, 5), (2, 20), (3, 70), (4, 100), (5, 100)):
+        app.send("LAMP STEP %d COLOR FF8C2D %d" % (k, pct))
+    app.refresh()
+    check("lampa vychozi nastaveni obnoveno", app.model.get("lamp_count") == 3 and len(app.lamp_rows) == 3)
     app.send("POWER 1")
 
     # obnova puvodniho stavu

@@ -51,7 +51,7 @@ uint32_t sleep_timer_remaining_s();           // 0 = inactive
 
 // Lamp (5th button): warm white, 1 s cross-fade between all states.
 void    lamp_temp(uint16_t kelvin, uint8_t* rgb);   // white temperature -> RGB (1000..10000 K)
-void    lamp_set(uint8_t level);   // 0 = off, 1..3 = 5 % / 20 % / 70 %
+void    lamp_set(uint8_t level);   // 0 = off, 1..lampCount = lamp step
 void    lamp_exit();               // leave the lamp (an effect is selected)
 uint8_t lamp_level();              // 0 = lamp not active
 

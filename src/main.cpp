@@ -60,8 +60,8 @@ uint32_t sleep_timer_remaining_s() {
 // target (effect <-> lamp level <-> off) is a linear cross-fade of FADE_MS.
 #define FADE_MS 1000
 static bool    lampActive = false;
-static uint8_t lampLevel = 0;                              // 1..3 while active
-static uint8_t lampValue(uint8_t level) { return level ? (uint8_t)(g.lampPct[level - 1] * 255 / 100) : 0; }
+static uint8_t lampLevel = 0;                              // 1..g.lampCount while active
+static bool lampIsFx(uint8_t level) { return level && g.lamp[level - 1].fx != LAMP_FX_NONE; }
 static uint8_t  curE = 0, curL[3] = { 0, 0, 0 };           // current output: effect weight, lamp colour
 static uint8_t  fromE = 0, fromL[3] = { 0, 0, 0 }, toE = 0, toL[3] = { 0, 0, 0 };   // fade start / target
 static uint32_t fadeT0 = 0;
@@ -82,18 +82,27 @@ void lamp_temp(uint16_t k, uint8_t* rgb) {
 }
 
 void lamp_set(uint8_t level) {
+  if (level > g.lampCount) level = g.lampCount;
   lampActive = level > 0;
-  lampLevel = level > 3 ? 3 : level;
+  lampLevel = level;
   g.power = level > 0 ? 1 : 0;
 }
 void lamp_exit() { lampActive = false; }
 uint8_t lamp_level() { return (lampActive && g.power) ? lampLevel : 0; }
 
 static void updateFade(uint32_t now) {
-  const uint8_t tE = (g.power && !lampActive) ? 255 : 0;
-  uint8_t tL[3] = { 0, 0, 0 };                             // lamp target: the step colour scaled by the step brightness
-  if (g.power && lampActive)
-    for (uint8_t c = 0; c < 3; c++) tL[c] = (uint8_t)(g.lampRGB[lampLevel - 1][c] * lampValue(lampLevel) / 255);
+  const bool lampOn = g.power && lampActive;
+  const bool fxStep = lampOn && lampIsFx(lampLevel);       // the lamp step shows an effect
+  const LampStep* st = lampOn ? &g.lamp[lampLevel - 1] : nullptr;
+  uint8_t tE = 0;                                          // effect layer weight
+  if (g.power && (!lampActive || fxStep)) tE = fxStep ? (uint8_t)(st->pct * 255 / 100) : 255;
+  const uint8_t want = fxStep ? st->fx : g.mode;           // the effect that has to be drawn
+  if (tE && want != fx_render_mode()) {                    // another effect: fade out, switch, fade in
+    if (curE) tE = 0; else fx_set_render(want);
+  }
+  uint8_t tL[3] = { 0, 0, 0 };                             // lamp colour target = step colour * step brightness
+  if (lampOn && !fxStep)
+    for (uint8_t c = 0; c < 3; c++) tL[c] = (uint8_t)(st->rgb[c] * (st->pct * 255 / 100) / 255);
   if (tE != toE || memcmp(tL, toL, 3) != 0) {              // new target: fade from the current state
     fromE = curE; memcpy(fromL, curL, 3); toE = tE; memcpy(toL, tL, 3); fadeT0 = now;
   }
@@ -162,12 +171,11 @@ static void handleButtons(uint32_t now) {
       else { if (settings_save()) onSaved(); else flash({255, 0, 0}, 400); }
       break;
     case BTN_LAMP:
-      if (ev == EV_SHORT) {                                // off > 5 % > 20 % > 70 % > off
-        if (!g.power) lamp_set(1);
-        else if (lampActive) lamp_set(lampLevel >= 3 ? 0 : lampLevel + 1);
-        else lamp_set(1);                                  // an effect is running: switch to the lamp
+      if (ev == EV_SHORT) {                                // off > step 1 > ... > step N > off
+        if (g.power && lampActive) lamp_set(lampLevel >= g.lampCount ? 0 : lampLevel + 1);
+        else lamp_set(1);                                  // from off, or an effect is running
       } else {
-        lamp_set(g.power ? 0 : 3);                         // hold: off; from off: 70 %
+        lamp_set(g.power ? 0 : g.lampCount);               // hold: off; from off: the last step
       }
       break;
     default: break;

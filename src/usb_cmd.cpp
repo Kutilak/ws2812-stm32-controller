@@ -49,8 +49,12 @@ static void printStatus() {
   else HOST.printf("CURRLIMIT=%u mA\n", g.curLimit * 100);
   HOST.printf("CURRENT=%u mA (estimate)%s\n", ws_estimated_mA(), ws_limiting() ? " LIMITING" : "");
   HOST.printf("SAFE=%u\n", g_safeMode ? 1 : 0);
-  HOST.printf("LAMP=%u\n", lamp_level());
-  HOST.printf("LAMPCOLOR=%02X%02X%02X,%02X%02X%02X,%02X%02X%02X\nLAMPLEVELS=%u,%u,%u\n", g.lampRGB[0][0], g.lampRGB[0][1], g.lampRGB[0][2], g.lampRGB[1][0], g.lampRGB[1][1], g.lampRGB[1][2], g.lampRGB[2][0], g.lampRGB[2][1], g.lampRGB[2][2], g.lampPct[0], g.lampPct[1], g.lampPct[2]);
+  HOST.printf("LAMP=%u\nLAMPCOUNT=%u\n", lamp_level(), g.lampCount);
+  for (uint8_t i = 0; i < g.lampCount; i++) {
+    const LampStep& s = g.lamp[i];
+    if (s.fx == LAMP_FX_NONE) HOST.printf("LAMPSTEP%u=COLOR,%02X%02X%02X,%u\n", i + 1, s.rgb[0], s.rgb[1], s.rgb[2], s.pct);
+    else HOST.printf("LAMPSTEP%u=FX,%u,%u\n", i + 1, s.fx, s.pct);
+  }
   uint32_t sl = sleep_timer_remaining_s();
   if (sl) HOST.printf("SLEEP=%um%02us\n", (unsigned)(sl / 60), (unsigned)(sl % 60)); else HOST.println("SLEEP=off");
   HOST.printf("ADALIGHT=%s active=%u frames=%u\n", adaEnabled ? "on" : "off", usb_adalight_active() ? 1 : 0, (unsigned)adaFrames);
@@ -87,10 +91,10 @@ static void printHelp() {
     "  SPEED <1..255> [fx] | HUE <0..255> [fx] | SAT <0..255> [fx]    fx = effect (default: current)\n"
     "  PAL <0..7> <RRGGBB>       palette colour (effect 7)\n"
     "  CURRLIMIT <mA>            current limit, 0 = off (default 2000)\n"
-    "  LAMP <0..3>               lamp: off / step 1..3 (default 5 / 20 / 70 %), button PB11\n"
-    "  LAMP COLOR <RRGGBB> [s]   lamp colour of step s = 1..3 (default: all steps)\n"
-    "  LAMP TEMP <1500..6500> [s] lamp white temperature [K] of step s (default: all)\n"
-    "  LAMP LEVELS <a> <b> <c>   brightness of the three lamp steps [%]\n"
+    "  LAMP <0..10>              lamp: off / step 1..N, button PB11 (hold: off; from off the last step)\n"
+    "  LAMP COUNT <1..10>        number of lamp steps (default 3)\n"
+    "  LAMP STEP <n> COLOR <RRGGBB> [%] | TEMP <K> [%] | FX <0..8> [%] | PCT <%>\n"
+    "                            define step n: colour / white temperature / effect + brightness [%]\n"
     "  SLEEP [min] | SAFE <0|1> | ADALIGHT <0|1> | REBOOT\n"
     "  SAVE | LOAD | RESET       flash settings (autosave 10 s after a change)\n"
     "  PIXELS                    current LED colours (debugging)\n"
@@ -382,29 +386,32 @@ static void handle(char* cmd, void (*onSaved)()) {
     if (!v) adaFrames = 0;
   }
   else if (!strcmp(c, "LAMP")) {
-    if (tok[1] && !isdigit((unsigned char)tok[1][0])) {            // LAMP COLOR / TEMP / LEVELS
+    if (tok[1] && !isdigit((unsigned char)tok[1][0])) {            // LAMP COUNT n | LAMP STEP n ...
       for (char* q = tok[1]; *q; q++) *q = toupper(*q);
-      long p2, p3, st = 0;                                         // st: optional lamp step 1..3 (0 = all steps)
-      uint8_t rgb[3];
-      bool colour = false;
-      if (!strcmp(tok[1], "COLOR") && tok[2] && strlen(tok[2]) == 6) {
-        char* end;
-        uint32_t hex = strtoul(tok[2], &end, 16);
-        if (*end) { HOST.println("ERR hex"); return; }
-        rgb[0] = hex >> 16; rgb[1] = hex >> 8; rgb[2] = hex;
-        colour = true;
-      } else if (!strcmp(tok[1], "TEMP") && parseInt(tok[2], 1000, 10000, v)) {
-        lamp_temp((uint16_t)v, rgb);
-        colour = true;
-      } else if (!strcmp(tok[1], "LEVELS") && parseInt(tok[2], 1, 100, v) && parseInt(tok[3], 1, 100, p2) && parseInt(tok[4], 1, 100, p3)) {
-        g.lampPct[0] = v; g.lampPct[1] = p2; g.lampPct[2] = p3;
-      } else { HOST.println("ERR lamp: 0..3 | COLOR RRGGBB [step] | TEMP K [step] | LEVELS a b c"); return; }
-      if (colour) {
-        if (tok[3] && !parseInt(tok[3], 1, 3, st)) { HOST.println("ERR step 1..3"); return; }
-        for (int s = 0; s < 3; s++) if (!st || st == s + 1) memcpy(g.lampRGB[s], rgb, 3);
-      }
+      if (!strcmp(tok[1], "COUNT") && parseInt(tok[2], 1, LAMP_STEPS_MAX, v)) {
+        g.lampCount = v;
+        if (lamp_level() > g.lampCount) lamp_set(g.lampCount);
+      } else if (!strcmp(tok[1], "STEP") && parseInt(tok[2], 1, LAMP_STEPS_MAX, v) && tok[3] && tok[4]) {
+        LampStep st = g.lamp[v - 1];
+        long arg = 0, pct = st.pct;
+        for (char* q = tok[3]; *q; q++) *q = toupper(*q);
+        if (tok[5] && !parseInt(tok[5], 1, 100, pct)) { HOST.println("ERR pct 1..100"); return; }
+        if (!strcmp(tok[3], "COLOR") && strlen(tok[4]) == 6) {
+          char* end;
+          uint32_t hex = strtoul(tok[4], &end, 16);
+          if (*end) { HOST.println("ERR hex"); return; }
+          st.fx = LAMP_FX_NONE; st.rgb[0] = hex >> 16; st.rgb[1] = hex >> 8; st.rgb[2] = hex;
+        } else if (!strcmp(tok[3], "TEMP") && parseInt(tok[4], 1000, 10000, arg)) {
+          st.fx = LAMP_FX_NONE; lamp_temp((uint16_t)arg, st.rgb);
+        } else if (!strcmp(tok[3], "FX") && parseInt(tok[4], 0, FX_COUNT - 1, arg)) {
+          st.fx = arg;
+        } else if (!strcmp(tok[3], "PCT") && parseInt(tok[4], 1, 100, pct)) {
+        } else { HOST.println("ERR usage: LAMP STEP n COLOR RRGGBB [%] | TEMP K [%] | FX 0..8 [%] | PCT %"); return; }
+        st.pct = pct;
+        g.lamp[v - 1] = st;
+      } else { HOST.println("ERR usage: LAMP 0..10 | COUNT n | STEP n COLOR|TEMP|FX|PCT ..."); return; }
     } else {
-      if (!parseInt(tok[1], 0, 3, v)) { HOST.println("ERR lamp 0..3"); return; }
+      if (!parseInt(tok[1], 0, g.lampCount, v)) { HOST.println("ERR lamp 0..steps"); return; }
       lamp_set((uint8_t)v);
     }
   }

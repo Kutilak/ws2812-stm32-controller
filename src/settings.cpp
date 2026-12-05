@@ -6,7 +6,7 @@
 #include "settings.h"
 
 #define SETTINGS_MAGIC   0x57533231UL   // "WS21"
-#define SETTINGS_VERSION 5
+#define SETTINGS_VERSION 6
 
 Settings g;
 
@@ -38,15 +38,16 @@ void settings_defaults() {
     {255,0,0},{255,100,0},{255,220,0},{0,255,0},{0,255,200},{0,0,255},{160,0,255},{255,0,120}
   };
   memcpy(g.pal, pal, sizeof(pal));
-  for (int s = 0; s < 3; s++) { g.lampRGB[s][0] = 255; g.lampRGB[s][1] = 140; g.lampRGB[s][2] = 45; }   // warm white
-  g.lampPct[0] = 5; g.lampPct[1] = 20; g.lampPct[2] = 70;
+  g.lampCount = 3;
+  for (int s = 0; s < LAMP_STEPS_MAX; s++) g.lamp[s] = { LAMP_FX_NONE, 100, { 255, 140, 45 }, 0 };   // warm white
+  g.lamp[0].pct = 5; g.lamp[1].pct = 20; g.lamp[2].pct = 70;
 }
 
 bool settings_load() {
   const Settings* f = (const Settings*)SETTINGS_ADDR;
   if (f->magic == SETTINGS_MAGIC && f->version == SETTINGS_VERSION &&
       f->checksum == calcChecksum(*f) && f->numLeds >= 1 && f->numLeds <= MAX_LEDS &&
-      f->mode < FX_COUNT) {
+      f->mode < FX_COUNT && f->lampCount >= 1 && f->lampCount <= LAMP_STEPS_MAX) {
     memcpy(&g, f, sizeof(g));
     if (g.curLimit == 0) g.curLimit = DEFAULT_CURRENT_LIMIT_100MA;   // older save without a limit
     return true;
