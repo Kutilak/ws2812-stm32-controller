@@ -40,12 +40,16 @@ import tkinter as tk
 from tkinter import colorchooser, filedialog, messagebox, ttk
 
 HERE = Path(__file__).resolve().parent
-EXAMPLES_DIR = HERE / "examples"
-ADV_GUIDE = HERE / "ai_advanced_guide.txt"
-BASIC_FALLBACK = HERE.parent / "docs" / "help_ai.txt"
+# Packaged as a single .exe (PyInstaller) the data files are unpacked next to sys._MEIPASS.
+FROZEN = hasattr(sys, "_MEIPASS")
+DATA = Path(sys._MEIPASS) if FROZEN else HERE
+ROOT = DATA if FROZEN else HERE.parent          # where LICENSE and docs/ live
+EXAMPLES_DIR = DATA / "examples"
+ADV_GUIDE = DATA / "ai_advanced_guide.txt"
+BASIC_FALLBACK = ROOT / "docs" / "help_ai.txt"
 HIST_DIR = Path.home() / ".ws2812_gui" / "scripts"
 CONFIG_FILE = Path.home() / ".ws2812_gui" / "config.json"
-LICENSE_FILE = HERE.parent / "LICENSE"
+LICENSE_FILE = ROOT / "LICENSE"
 MAX_LEDS = 128
 
 APP_NAME = "WS2812 STM32 Controller"

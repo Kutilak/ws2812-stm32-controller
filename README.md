@@ -20,6 +20,13 @@ Author: **Tomáš Stránský** – https://github.com/Kutilak/ws2812-stm32-contr
 - **Adalight** USB mode (OpenRGB, Hyperion, ...)
 - Software **current limiter**, **sleep timer**, **safe mode** (hold a button at start-up)
 
+## Download
+
+Get the latest **portable Windows GUI** (`WS2812-Controller-GUI-…-windows.zip`, nothing to install) and the
+**firmware** (`.bin` / `.elf`) from the [Releases page](https://github.com/Kutilak/ws2812-stm32-controller/releases/latest).
+Unzip, plug in the board and run `WS2812-Controller.exe` (Windows may show a SmartScreen notice because the
+file is not code-signed: *More info → Run anyway*). On other systems run it from source (see [GUI](#gui)).
+
 ## Wiring
 
 | Signal | Pin | Note |

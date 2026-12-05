@@ -8,6 +8,13 @@ Efekty jsou zabudované ve firmwaru, ovládají se čtyřmi tlačítky a jejich 
 (rychlost, barva, jas, počet LED, uživatelská paleta) se upravují přes USB (virtuální COM port).
 Nastavení jde uložit do flash a po zapnutí se obnoví.
 
+## Stažení
+
+Poslední **přenosné GUI pro Windows** (`WS2812-Controller-GUI-…-windows.zip`, bez instalace) a **firmware**
+(`.bin` / `.elf`) najdeš na stránce [Releases](https://github.com/Kutilak/ws2812-stm32-controller/releases/latest).
+Rozbal, připoj desku a spusť `WS2812-Controller.exe` (Windows může ukázat upozornění SmartScreen, protože soubor
+není podepsaný: *Další informace → Přesto spustit*). Na jiných systémech spusť GUI ze zdrojů (viz [GUI](#ovládací-aplikace-gui)).
+
 ## Zapojení
 
 | Signál | Pin | Poznámka |
