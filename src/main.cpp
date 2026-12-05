@@ -61,12 +61,25 @@ uint32_t sleep_timer_remaining_s() {
 #define FADE_MS 1000
 static bool    lampActive = false;
 static uint8_t lampLevel = 0;                              // 1..3 while active
-static const uint8_t LAMP_VALUE[4] = { 0, 13, 51, 179 };   // 0 / 5 % / 20 % / 70 % of 255
+static uint8_t lampValue(uint8_t level) { return level ? (uint8_t)(g.lampPct[level - 1] * 255 / 100) : 0; }
 static uint8_t  curE = 0, curL = 0;                        // current weights: effect, lamp
 static uint8_t  fromE = 0, fromL = 0, toE = 0, toL = 0;    // fade start / target
 static uint32_t fadeT0 = 0;
 Rgb g_mix[MAX_LEDS];
 static Rgb* const mix = g_mix;
+
+// White temperature -> RGB: piecewise linear interpolation of a table (Tanner Helland approximation).
+void lamp_temp(uint16_t k, uint8_t* rgb) {
+  static const uint16_t K[8] = { 1500, 2000, 2500, 3000, 3500, 4000, 5000, 6500 };
+  static const uint8_t C[8][3] = { {255,108,0}, {255,137,14}, {255,159,70}, {255,177,110},
+                                   {255,193,141}, {255,206,166}, {255,228,206}, {255,254,250} };
+  if (k < K[0]) k = K[0];
+  if (k > K[7]) k = K[7];
+  uint8_t i = 0;
+  while (i < 6 && k > K[i + 1]) i++;
+  const int32_t span = K[i + 1] - K[i], pos = (int32_t)k - K[i];
+  for (uint8_t c = 0; c < 3; c++) rgb[c] = (uint8_t)(C[i][c] + ((int32_t)C[i + 1][c] - C[i][c]) * pos / span);
+}
 
 void lamp_set(uint8_t level) {
   lampActive = level > 0;
@@ -78,7 +91,7 @@ uint8_t lamp_level() { return (lampActive && g.power) ? lampLevel : 0; }
 
 static void updateFade(uint32_t now) {
   const uint8_t tE = (g.power && !lampActive) ? 255 : 0;
-  const uint8_t tL = (g.power && lampActive) ? LAMP_VALUE[lampLevel] : 0;
+  const uint8_t tL = (g.power && lampActive) ? lampValue(lampLevel) : 0;
   if (tE != toE || tL != toL) {                            // new target: fade from the current state
     fromE = curE; fromL = curL; toE = tE; toL = tL; fadeT0 = now;
   }
@@ -225,7 +238,7 @@ void loop() {
       ws_set_current_limit(g.curLimit == 255 ? 0 : g.curLimit * 100);
       // output = effect * (fade weight * global brightness) + warm white lamp * lamp weight
       const uint32_t eS = (uint32_t)curE * g.brightness / 255;
-      const uint32_t lr = (uint32_t)LAMP_R * curL / 255, lg = (uint32_t)LAMP_G * curL / 255, lb = (uint32_t)LAMP_B * curL / 255;
+      const uint32_t lr = (uint32_t)g.lampRGB[0] * curL / 255, lg = (uint32_t)g.lampRGB[1] * curL / 255, lb = (uint32_t)g.lampRGB[2] * curL / 255;
       for (uint16_t i = 0; i < n; i++) {
         uint32_t rr = px[i].r * eS / 255 + lr, gg = px[i].g * eS / 255 + lg, bb = px[i].b * eS / 255 + lb;
         mix[i] = { (uint8_t)(rr > 255 ? 255 : rr), (uint8_t)(gg > 255 ? 255 : gg), (uint8_t)(bb > 255 ? 255 : bb) };

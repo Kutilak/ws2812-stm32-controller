@@ -50,6 +50,7 @@ static void printStatus() {
   HOST.printf("CURRENT=%u mA (estimate)%s\n", ws_estimated_mA(), ws_limiting() ? " LIMITING" : "");
   HOST.printf("SAFE=%u\n", g_safeMode ? 1 : 0);
   HOST.printf("LAMP=%u\n", lamp_level());
+  HOST.printf("LAMPCOLOR=%02X%02X%02X\nLAMPLEVELS=%u,%u,%u\n", g.lampRGB[0], g.lampRGB[1], g.lampRGB[2], g.lampPct[0], g.lampPct[1], g.lampPct[2]);
   uint32_t sl = sleep_timer_remaining_s();
   if (sl) HOST.printf("SLEEP=%um%02us\n", (unsigned)(sl / 60), (unsigned)(sl % 60)); else HOST.println("SLEEP=off");
   HOST.printf("ADALIGHT=%s active=%u frames=%u\n", adaEnabled ? "on" : "off", usb_adalight_active() ? 1 : 0, (unsigned)adaFrames);
@@ -71,100 +72,39 @@ static void out(const char* p) {
   }
 }
 
-// What the parameters mean for each effect.
-static const char* const FX_DESC[FX_COUNT] = {
-  "one colour; HUE/SAT = colour, SPEED unused",
-  "rainbow across the strip; SPEED = scroll rate, HUE = base offset, SAT = saturation",
-  "whole strip changes colour; SPEED = rate, HUE = start, SAT = saturation",
-  "running dots (every 3rd LED); HUE/SAT = colour, SPEED = rate",
-  "solid background (default blue) with short sharp sparkles; HUE/SAT = colour, SPEED = sparkle rate",
-  "dim background with gentle twinkling; HUE/SAT = colour (default blue), SPEED = twinkle rate",
-  "flames; SPEED = rate, HUE/SAT unused",
-  "smooth blend of the 8 user palette colours (PAL); SPEED = rate",
-  "user script (PROG ...); the script reads SPEED/HUE/SAT (default: fireworks)"
-};
-
 static void printHelp() {
-  char b[160];
+  char b[100];
   out(
-    "=== " FW_NAME " v" FW_VERSION " - programming guide ===\n"
-    "(guide for an AI that writes new effects: HELP AI)\n"
+    "=== " FW_NAME " v" FW_VERSION " ===\n"
+    "Docs, GUI, AI guide, releases: " FW_URL "\n"
     "\n"
-    "CONNECTION\n"
-    "  USB CDC (virtual COM port), the baud rate does not matter (e.g. 115200 8N1).\n"
-    "  When a port is opened a stray byte may reach the MCU: send an empty line (\\n) first\n"
-    "  and discard any reply (an ERR).\n"
-    "\n"
-    "PROTOCOL\n"
-    "  Text, ASCII. Command = one line terminated by \\n (\\r is ignored), max 159 characters.\n"
-    "  Commands are case-insensitive, arguments are separated by spaces.\n"
-    "  The MCU answers EVERY non-empty command with optional data lines and, last, one of:\n"
-    "    OK              command succeeded\n"
-    "    ERR <reason>    error (unknown command, value out of range, ...)\n"
-    "  A client therefore reads lines until OK or ERR arrives.\n"
-    "  Empty lines are ignored by the MCU (no reply).\n"
+    "USB text protocol: one command per line, the reply ends with OK or ERR <reason>.\n"
+    "Commands are case-insensitive. After opening the port send an empty line first.\n"
     "\n"
     "COMMANDS\n"
-    "  HELP                      this guide\n"
-    "  HELP AI                   effect-script language guide for an AI (paste into a chat and ask for an effect)\n"
-    "  VERSION                   firmware name, version, author, licence\n"
-    "  GET                       print all settings (key=value lines)\n"
-    "  MODE <0..8>               select the active effect\n"
-    "  POWER <0|1>               turn off / on (always 1 after start-up)\n"
-    "  BRIGHT <0..255>           global brightness\n"
-    "  LEDS <1..128>             number of LEDs on the strip\n"
-    "  SPEED <1..255> [effect]   effect speed (higher = faster)\n"
-    "  HUE <0..255> [effect]     hue: 0 red, 43 yellow, 85 green, 128 cyan,\n"
-    "                            160 blue, 192 violet, 213 magenta\n"
-    "  SAT <0..255> [effect]     saturation (0 = white, 255 = full colour)\n"
-    "                            SPEED/HUE/SAT without [effect] change the current effect;\n"
-    "                            every effect remembers its own values\n"
-    "  PAL <0..7> <RRGGBB>       user palette colour, hex without #, e.g. PAL 0 FF8000\n"
-    "                            (used by effect 7)\n"
-    "  SAVE                      save to flash now\n"
-    "  LOAD                      reload the saved settings from flash\n"
-    "  RESET                     factory defaults (stored to flash on SAVE / autosave)\n"
-    "  CURRLIMIT <0..25400>      current limit in mA (0 = off, default 2000). When the estimated\n"
-    "                            current (20 mA per channel) exceeds it, brightness is reduced.\n"
-    "                            GET shows CURRENT (estimate) and LIMITING while the limit acts.\n"
-    "  SAFE <0|1>                safe mode (strip dark, first LED blinks red); SAFE 0 leaves it\n"
-    "  SLEEP [minutes]           sleep timer: the strip turns off after N minutes (default 30); the first\n"
-    "                            LED blinks green for 10 s. SLEEP 0 cancels. Same as a long press of BRIGHT.\n"
-    "                            Turn back on: MODE button (or POWER 1). GET shows the remaining time.\n"
-    "  ADALIGHT <0|1>            accept Adalight frames (OpenRGB, Hyperion); default 1. After a frame\n"
-    "                            Adalight overrides effects; 30 s without frames = effect again.\n"
-    "                            Frame: 'Ada' hi lo (hi^lo^0x55) then RGB*(((hi<<8)|lo)+1); brightness 255 (limit applies)\n"
-    "  LAMP <0..3>               warm-white lamp: 0 off, 1 = 5 %, 2 = 20 %, 3 = 70 % (1 s fades); button on PB11\n"
-    "  REBOOT                    restart the MCU\n"
-    "  PIXELS                    current LED colours (RRGGBB, without brightness) - for debugging\n"
+    "  HELP | HELP AI | VERSION | GET        (HELP AI = effect-script guide for an AI)\n"
+    "  MODE <0..8> | POWER <0|1> | BRIGHT <0..255> | LEDS <1..128>\n"
+    "  SPEED <1..255> [fx] | HUE <0..255> [fx] | SAT <0..255> [fx]    fx = effect (default: current)\n"
+    "  PAL <0..7> <RRGGBB>       palette colour (effect 7)\n"
+    "  CURRLIMIT <mA>            current limit, 0 = off (default 2000)\n"
+    "  LAMP <0..3>               lamp: off / step 1..3 (default 5 / 20 / 70 %), button PB11\n"
+    "  LAMP COLOR <RRGGBB>       lamp colour\n"
+    "  LAMP TEMP <1500..6500>    lamp white temperature [K]\n"
+    "  LAMP LEVELS <a> <b> <c>   brightness of the three lamp steps [%]\n"
+    "  SLEEP [min] | SAFE <0|1> | ADALIGHT <0|1> | REBOOT\n"
+    "  SAVE | LOAD | RESET       flash settings (autosave 10 s after a change)\n"
+    "  PIXELS                    current LED colours (debugging)\n"
+    "  PROG BEGIN ... PROG END   upload an effect script (PROG ABORT|RUN|STATUS|CLEAR|DEMO)\n"
     "\n"
-    "SCRIPTS (effect 8)\n"
-    "  PROG BEGIN                start uploading; the following lines are the script text\n"
-    "                            (no reply per line, every line is compiled immediately)\n"
-    "  PROG END                  finish: compile, store to flash, run (MODE 8)\n"
-    "                            -> OK, or ERR line N: message (the previous script is kept)\n"
-    "  PROG ABORT                cancel the upload\n"
-    "  PROG RUN                  run the script (MODE 8) from the start\n"
-    "  PROG STATUS               instruction count, state, last runtime error\n"
-    "  PROG DEMO [FIREWORKS|WAVES]  load and store a built-in demo (default FIREWORKS)\n"
-    "  PROG CLEAR                erase the stored script (the fireworks demo returns)\n"
-    "\n"
-    "EFFECTS\n");
+    "EFFECTS\n ");
   for (int i = 0; i < FX_COUNT; i++) {
-    snprintf(b, sizeof(b), "  %d %-10s %s\n", i, FX_NAMES[i], FX_DESC[i]);
+    snprintf(b, sizeof(b), " %d %s ", i, FX_NAMES[i]);
     out(b);
   }
   out(
-    "\n"
-    "NOTES\n"
-    "  - Settings are saved to flash 10 s after the last change (or with SAVE); the script is stored by PROG END.\n"
-    "  - Safe mode (strip dark, first LED blinks red): hold MODE at start-up, fix the settings, SAVE, REBOOT.\n"
-    "  - Buttons: MODE PB12 (next effect / hold: on-off), BRIGHT PB13 (brightness / hold: sleep timer),\n"
-    "    SPEED PB14, COLOR PB15 (hue / hold: save), LAMP PB11 (off - 5 % - 20 % - 70 %; hold: off, from off 70 %).\n"
-    "\n"
-    "More: README, tools/ws2812_ctl.py (command line), tools/ws2812_gui.py (GUI)\n"
-    "\n"
-    FW_NAME " v" FW_VERSION " - (c) 2026 " FW_AUTHOR ", " FW_URL "\n");
+    "\n\n"
+    "BUTTONS (to GND): MODE PB12, BRIGHT PB13, SPEED PB14, COLOR PB15, LAMP PB11.\n"
+    "Hold MODE at start-up = safe mode (strip dark, first LED blinks red).\n");
 }
 
 // Guide for an AI: complete description of the scripting language.
@@ -395,9 +335,9 @@ static void handle(char* cmd, void (*onSaved)()) {
   if (uploading) { handleUploadLine(cmd); return; }
   if (lineOverflow) { HOST.println("ERR line too long (max 159 chars)"); return; }
 
-  char* tok[4] = {};
+  char* tok[6] = {};
   int nt = 0;
-  for (char* t = strtok(cmd, " \t\r"); t && nt < 4; t = strtok(nullptr, " \t\r")) tok[nt++] = t;
+  for (char* t = strtok(cmd, " \t\r"); t && nt < 6; t = strtok(nullptr, " \t\r")) tok[nt++] = t;
   if (nt == 0) return;
   for (char* p = tok[0]; *p; p++) *p = toupper(*p);
   const char* c = tok[0];
@@ -442,8 +382,23 @@ static void handle(char* cmd, void (*onSaved)()) {
     if (!v) adaFrames = 0;
   }
   else if (!strcmp(c, "LAMP")) {
-    if (!parseInt(tok[1], 0, 3, v)) { HOST.println("ERR lamp 0..3"); return; }
-    lamp_set((uint8_t)v);
+    if (tok[1] && !isdigit((unsigned char)tok[1][0])) {            // LAMP COLOR / TEMP / LEVELS
+      for (char* q = tok[1]; *q; q++) *q = toupper(*q);
+      long p2, p3;
+      if (!strcmp(tok[1], "COLOR") && tok[2] && strlen(tok[2]) == 6) {
+        char* end;
+        uint32_t rgb = strtoul(tok[2], &end, 16);
+        if (*end) { HOST.println("ERR hex"); return; }
+        g.lampRGB[0] = rgb >> 16; g.lampRGB[1] = rgb >> 8; g.lampRGB[2] = rgb;
+      } else if (!strcmp(tok[1], "TEMP") && parseInt(tok[2], 1000, 10000, v)) {
+        lamp_temp((uint16_t)v, g.lampRGB);
+      } else if (!strcmp(tok[1], "LEVELS") && parseInt(tok[2], 1, 100, v) && parseInt(tok[3], 1, 100, p2) && parseInt(tok[4], 1, 100, p3)) {
+        g.lampPct[0] = v; g.lampPct[1] = p2; g.lampPct[2] = p3;
+      } else { HOST.println("ERR lamp: 0..3 | COLOR RRGGBB | TEMP K | LEVELS a b c"); return; }
+    } else {
+      if (!parseInt(tok[1], 0, 3, v)) { HOST.println("ERR lamp 0..3"); return; }
+      lamp_set((uint8_t)v);
+    }
   }
   else if (!strcmp(c, "SLEEP")) {
     long minutes = SLEEP_DEFAULT_MIN;

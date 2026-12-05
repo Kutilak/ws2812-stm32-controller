@@ -117,7 +117,7 @@ Páté tlačítko (PB11 → GND) udělá z pásku lampičku s teplou bílou. Ka�
 | podržení z libovolného svítícího stavu (i efektu) | zhasnout |
 | podržení ze zhasnutého stavu | 70 % |
 
-Krátký stisk během efektu přepne na lampičku na 5 %; zvolení efektu (tlačítko MODE nebo `MODE n`) lampičku opustí. Přes USB: `LAMP 0..3`. Barva je `LAMP_R/G/B` v `src/config.h`. Při 70 % pásek odebírá hodně proudu (asi 25 mA na LED), výchozí `CURRLIMIT 2000` proto 120 LED ztlumí – zvyš ho, pokud to zdroj dovolí.
+Krátký stisk během efektu přepne na lampičku na 5 %; zvolení efektu (tlačítko MODE nebo `MODE n`) lampičku opustí. Přes USB: `LAMP 0..3`. Barvu, teplotu bílé a jas tří kroků lze měnit (ukládá se do flash): v GUI (záložka *Ovládání* → *Lampička*) nebo přes USB – `LAMP COLOR RRGGBB`, `LAMP TEMP 1500..6500` (Kelvin) a `LAMP LEVELS 5 20 70` (procenta). Při 70 % pásek odebírá hodně proudu (asi 25 mA na LED), výchozí `CURRLIMIT 2000` proto 120 LED ztlumí – zvyš ho, pokud to zdroj dovolí.
 
 ## Proudový limit
 

@@ -17,6 +17,9 @@ struct Settings {
   uint8_t   curLimit;        // current limit in units of 100 mA (255 = disabled)
   EffectCfg fx[FX_COUNT];    // settings of every effect
   uint8_t   pal[8][3];       // user palette (effect "Palette")
+  uint8_t   lampRGB[3];      // lamp colour
+  uint8_t   lampPct[3];      // brightness of the three lamp steps in percent (1..100)
+  uint16_t  _pad;
   uint32_t  checksum;
 };
 

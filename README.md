@@ -73,7 +73,7 @@ settings). The long AI guides therefore live in the GUI / `docs`, not in the fir
 ## USB protocol
 
 Connect with a terminal (115200, anything - it is USB CDC), `python tools/ws2812_ctl.py COMx`, or the GUI.
-A command is one text line, the reply ends with `OK` or `ERR ...`. `HELP` prints the full guide.
+A command is one text line, the reply ends with `OK` or `ERR ...`. `HELP` prints the command list, `HELP AI` the effect-script guide for AIs.
 
 ```
 VERSION                   firmware name, version, author, license
@@ -85,6 +85,8 @@ LEDS <1..128>             number of LEDs
 SPEED|HUE|SAT <v> [fx]    parameter of the current or the given effect
 PAL <0..7> <RRGGBB>       palette colour
 CURRLIMIT <mA>            current limit (0 = off)
+LAMP <0..3>               lamp off / step 1..3
+LAMP COLOR <RRGGBB> | TEMP <K> | LEVELS <a> <b> <c>   lamp colour, white temperature, step brightness [%]
 SLEEP [minutes]           sleep timer (SLEEP 0 cancels)
 SAFE <0|1>                safe mode
 ADALIGHT <0|1>            accept Adalight frames
@@ -149,7 +151,7 @@ A fifth button (PB11 → GND) turns the strip into a warm-white lamp. Every chan
 | hold, any lit state (also an effect) | off |
 | hold, strip off | 70 % |
 
-A short press while an effect is running switches to the lamp at 5 %; selecting an effect (MODE button or `MODE n`) leaves the lamp. Over USB: `LAMP 0..3`. The colour is `LAMP_R/G/B` in `src/config.h`. At 70 % the strip draws a lot of current (about 25 mA per LED), so the default `CURRLIMIT 2000` dims a 120-LED strip - raise it if your supply allows.
+A short press while an effect is running switches to the lamp at 5 %; selecting an effect (MODE button or `MODE n`) leaves the lamp. Over USB: `LAMP 0..3`. The colour, white temperature and the brightness of the three steps are adjustable (saved to flash): in the GUI (*Control* tab → *Lamp*) or over USB - `LAMP COLOR RRGGBB`, `LAMP TEMP 1500..6500` (Kelvin) and `LAMP LEVELS 5 20 70` (percent). At 70 % the strip draws a lot of current (about 25 mA per LED), so the default `CURRLIMIT 2000` dims a 120-LED strip - raise it if your supply allows.
 
 ## Current limiter
 

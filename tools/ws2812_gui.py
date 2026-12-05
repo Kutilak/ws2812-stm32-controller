@@ -237,6 +237,12 @@ def parse_get(lines):
         if r:
             m["current"] = int(r.group(1))
             m["limiting"] = "LIMITING" in l
+        r = re.match(r"LAMPCOLOR=([0-9A-Fa-f]{6})", l)
+        if r:
+            m["lamp_rgb"] = r.group(1).upper()
+        r = re.match(r"LAMPLEVELS=(\d+),(\d+),(\d+)", l)
+        if r:
+            m["lamp_pct"] = [int(r.group(i)) for i in (1, 2, 3)]
         r = re.match(r"LAMP=(\d)", l)
         if r:
             m["lamp"] = int(r.group(1))
@@ -312,8 +318,8 @@ class App(tk.Tk):
         super().__init__()
         self.headless = headless
         self.title("%s v%s" % (APP_NAME, APP_VERSION))
-        self.geometry("1020x760")
-        self.minsize(900, 640)
+        self.geometry("1020x840")
+        self.minsize(900, 700)
         self.link = Link(self.log)
         self.model = {}
         self._updating = False
@@ -653,14 +659,34 @@ class App(tk.Tk):
         ttk.Spinbox(row2, from_=1, to=1440, width=5, textvariable=self.sleep_var).pack(side="left", padx=4)
         ttk.Button(row2, text=_("Spustit"), command=lambda: self.send("SLEEP " + self._int(self.sleep_var, 30))).pack(side="left")
         ttk.Button(row2, text=_("Zrušit"), command=lambda: self.send("SLEEP 0")).pack(side="left", padx=4)
-        row3 = ttk.Frame(com)
-        row3.pack(fill="x", padx=8, pady=3)
-        ttk.Label(row3, text=_("Lampa:")).pack(side="left")
-        for lvl, label in ((0, _("Vyp")), (1, "5 %"), (2, "20 %"), (3, "70 %")):
-            ttk.Button(row3, text=label, width=6, command=lambda l=lvl: self.send("LAMP %d" % l)).pack(side="left", padx=3)
-        ttk.Label(row3, text=_("(teplá bílá, plynulý přechod 1 s; hardwarové tlačítko PB11)")).pack(side="left", padx=8)
         self.readout_var = tk.StringVar(value="")
         ttk.Label(com, textvariable=self.readout_var).pack(anchor="w", padx=8, pady=(2, 6))
+
+        lampf = ttk.LabelFrame(mid, text=_("Lampička (tlačítko PB11)"))
+        lampf.pack(fill="x", padx=6, pady=(0, 6))
+        r1 = ttk.Frame(lampf)
+        r1.pack(fill="x", padx=8, pady=3)
+        ttk.Label(r1, text=_("Stav:")).pack(side="left")
+        self.lamp_btns = []
+        for lvl in range(4):
+            b = ttk.Button(r1, text=_("Vyp") if lvl == 0 else "%d %%" % (5, 20, 70)[lvl - 1], width=6,
+                           command=lambda l=lvl: self.send("LAMP %d" % l))
+            b.pack(side="left", padx=3)
+            self.lamp_btns.append(b)
+        self.lamp_swatch = tk.Label(r1, text="        ", bg="#ff8c2d")
+        self.lamp_swatch.pack(side="left", padx=(18, 4))
+        ttk.Button(r1, text=_("Barva…"), command=self.choose_lamp_color).pack(side="left")
+        for k in (2700, 4000, 6000):
+            ttk.Button(r1, text="%d K" % k, width=7, command=lambda k=k: self.set_lamp_temp(k)).pack(side="left", padx=2)
+        self.lamp_temp_s = self._scale(lampf, _("Teplota bílé [K]"), 1500, 6500,
+                                       lambda v: None if self._updating else self.debounce("ltemp", self.apply_lamp_temp),
+                                       label_w=24, compact=True)
+        self._updating = True
+        self.lamp_temp_s.set(2700)
+        self._updating = False
+        self.lamp_pct_s = [self._scale(lampf, _("Jas kroku %d [%%]") % (i + 1), 1, 100,
+                                       lambda v: self.debounce("lpct", self.apply_lamp_levels),
+                                       label_w=24, compact=True) for i in range(3)]
 
         pal = ttk.LabelFrame(mid, text=_("Paleta (efekt Palette) – klikni na barvu"))
         pal.pack(fill="x", padx=6)
@@ -677,10 +703,21 @@ class App(tk.Tk):
         ttk.Button(act, text=_("Tovární nastavení"), command=self.do_reset).pack(side="left")
         ttk.Button(act, text=_("Restart MCU"), command=self.do_reboot).pack(side="right")
 
-    def _scale(self, parent, label, lo, hi, cmd):
+    def _scale(self, parent, label, lo, hi, cmd, label_w=18, compact=False):
         f = ttk.Frame(parent)
         f.pack(fill="x", padx=8, pady=2)
-        ttk.Label(f, text=label, width=18).pack(side="left")
+        ttk.Label(f, text=label, width=label_w).pack(side="left")
+        if compact:                       # value shown to the right: a much lower row
+            val = tk.StringVar(value=str(lo))
+
+            def changed(v):
+                val.set(str(int(float(v))))
+                cmd(v)
+            s = tk.Scale(f, from_=lo, to=hi, orient="horizontal", length=360, showvalue=False, width=12,
+                         sliderlength=22, command=changed)
+            s.pack(side="left", fill="x", expand=True)
+            ttk.Label(f, textvariable=val, width=5).pack(side="left")
+            return s
         s = tk.Scale(f, from_=lo, to=hi, orient="horizontal", length=360, showvalue=True, command=cmd)
         s.pack(side="left", fill="x", expand=True)
         return s
@@ -725,6 +762,12 @@ class App(tk.Tk):
                                 fg="#ffffff" if sum(int(h[j:j + 2], 16) for j in (0, 2, 4)) < 380 else "#000000")
             self.ada_var.set(bool(m.get("ada_on", True)))
             self.fw_var.set(_("Verze firmwaru: %s") % m.get("version", "?"))
+            if m.get("lamp_rgb"):
+                self.lamp_swatch.configure(bg="#" + m["lamp_rgb"])
+            if m.get("lamp_pct"):
+                for i, pct in enumerate(m["lamp_pct"]):
+                    self.lamp_pct_s[i].set(pct)
+                    self.lamp_btns[i + 1].configure(text="%d %%" % pct)
             self._update_readouts()
             if m.get("leds") and m["leds"] != self._prev_n:
                 self._rebuild_preview(m["leds"])
@@ -796,6 +839,34 @@ class App(tk.Tk):
     def apply_safe(self):
         if not self._updating:
             self.send("SAFE %d" % (1 if self.safe_var.get() else 0))
+
+    def choose_lamp_color(self):
+        cur = self.model.get("lamp_rgb") or "FF8C2D"
+        c = colorchooser.askcolor(color="#" + cur, title=_("Lampička (tlačítko PB11)"))
+        if c and c[1]:
+            self.send("LAMP COLOR %s" % c[1].lstrip("#").upper())
+            self.refresh()
+
+    def set_lamp_temp(self, k):
+        self._updating = True
+        self.lamp_temp_s.set(k)
+        self._updating = False
+        self.apply_lamp_temp()
+
+    def apply_lamp_temp(self):
+        if self._updating or not self.link.connected:
+            return
+        if self.send("LAMP TEMP %d" % int(self.lamp_temp_s.get()), quiet=True)[0]:
+            self.refresh()
+
+    def apply_lamp_levels(self):
+        if self._updating or not self.link.connected:
+            return
+        v = [max(1, min(100, int(s.get()))) for s in self.lamp_pct_s]
+        if v != self.model.get("lamp_pct") and self.send("LAMP LEVELS %d %d %d" % tuple(v), quiet=True)[0]:
+            self.model["lamp_pct"] = v
+            for i, pct in enumerate(v):
+                self.lamp_btns[i + 1].configure(text="%d %%" % pct)
 
     def choose_palette(self, i):
         cur = self.model.get("pal", [""] * 8)[i] or "000000"
@@ -1497,6 +1568,20 @@ def run_selftest(port):
     app.send("LAMP 0")
     app.refresh()
     check("lampa vypnuta", app.model.get("lamp") == 0 and app.model.get("power") == 0, "%s/%s" % (app.model.get("lamp"), app.model.get("power")))
+    app.send("LAMP COLOR 112233")
+    app.lamp_pct_s[0].set(12)
+    app.lamp_pct_s[1].set(33)
+    app.lamp_pct_s[2].set(91)
+    app.apply_lamp_levels()
+    app.refresh()
+    check("lampa barva", app.model.get("lamp_rgb") == "112233", app.model.get("lamp_rgb"))
+    check("lampa jasy kroku", app.model.get("lamp_pct") == [12, 33, 91], app.model.get("lamp_pct"))
+    app.set_lamp_temp(2700)
+    app.refresh()
+    check("lampa teplota 2700 K", app.model.get("lamp_rgb") == "FFA656", app.model.get("lamp_rgb"))
+    app.send("LAMP COLOR FF8C2D")
+    app.send("LAMP LEVELS 5 20 70")
+    app.refresh()
     app.send("POWER 1")
 
     # obnova puvodniho stavu
